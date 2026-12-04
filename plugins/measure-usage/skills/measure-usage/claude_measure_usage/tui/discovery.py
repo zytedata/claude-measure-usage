@@ -26,7 +26,7 @@ from ..parse import (
     find_subagent_transcripts,
     parse_transcript,
 )
-from ..pricing import base_model, unpriced_models
+from ..pricing import _dominant_model, _unpriced_models
 
 
 def default_projects_root() -> Path:
@@ -199,7 +199,7 @@ def load_session(path: Path) -> SessionEntry:
         peak_context_tokens=parsed.get("peak_context_tokens", 0),
         dominant_model=dominant,
         first_user_message=_pick_summary(parsed.get("rows") or []),
-        unpriced_models=tuple(unpriced_models(session_tokens)),
+        unpriced_models=tuple(_unpriced_models(session_tokens)),
     )
 
 
@@ -263,25 +263,6 @@ def _strip_prefix(text: str, prefix: str) -> str:
     if text.startswith(prefix):
         return text[len(prefix) :]
     return text
-
-
-def _dominant_model(tokens_by_model: dict) -> str:
-    """Pick the model that accounts for the most raw tokens.
-
-    Uses total raw tokens (in + out + cache_r + cache_w) as the
-    ranking key rather than Sonnet-equivalent, because this column
-    is informational — we want "the model you used most", not "the
-    model that cost the most". A session that used Haiku for
-    thousands of turns and Opus for one shouldn't be labeled as
-    "opus".
-    """
-    totals = {}
-    for key, counts in tokens_by_model.items():
-        # Usage at a model's other rates (fast, long prompt) has its own
-        # key; count it toward the model.
-        model = base_model(key)
-        totals[model] = totals.get(model, 0) + sum(counts.values())
-    return max(totals, key=totals.get, default="")
 
 
 def project_for_cwd(

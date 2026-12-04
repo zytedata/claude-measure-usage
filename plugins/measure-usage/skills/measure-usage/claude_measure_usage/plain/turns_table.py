@@ -21,7 +21,7 @@ from ..metrics import (
     turn_inherit_seq,
     turn_own_seq,
 )
-from ..pricing import model_tag, price_warning, unpriced_models
+from ..pricing import _model_tag, _price_warning, _unpriced_models
 from ..turns_label import short_agent_id, turn_label
 
 
@@ -308,7 +308,7 @@ def _format_turn_row(
         "#": str(t["turn_num"]),
         "when": _fmt_trel(t["ts"] - t0) if t.get("ts") is not None else "",
         "took": _fmt_time(t, prev_turn),
-        "model": model_tag(t.get("price_key") or t.get("model", "")),
+        "model": _model_tag(t.get("price_key") or t.get("model", "")),
         "in": _fmt_raw(t["in_tokens"]),
         "out": ("≈" if t.get("out_estimated") else "") + _fmt_raw(t["out_tokens"]),
         "cache_r": _fmt_raw(t["cache_r"], dash_zero=True),
@@ -383,14 +383,14 @@ def _append_child_ids(label, children):
 
 def _price_warning_lines(main_parsed, tree):
     """Name the models whose prices are guessed, since their costs may be wrong."""
-    models = set(unpriced_models(main_parsed.get("tokens_by_model", {})))
+    models = set(_unpriced_models(main_parsed.get("tokens_by_model", {})))
     for node in _walk_tree(tree):
-        models.update(unpriced_models(node.get("tokens_by_model", {})))
+        models.update(_unpriced_models(node.get("tokens_by_model", {})))
     if not models:
         return []
     return [
         "Warning: prices are guessed for the models marked ?, so costs may be wrong:",
-        *(f"  {model}: {price_warning(model)}" for model in sorted(models)),
+        *(f"  {model}: {_price_warning(model)}" for model in sorted(models)),
     ]
 
 

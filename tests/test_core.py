@@ -354,50 +354,60 @@ class TestPriceKey:
     """Requests billed at a model's other rates get their own price key."""
 
     def test_standard(self):
-        assert pricing.price_key("claude-opus-5-5", "standard", 50_000) == (
+        assert pricing._price_key("claude-opus-5-5", "standard", 50_000) == (
             "claude-opus-5-5"
         )
-        assert pricing.price_key("claude-opus-5-5") == "claude-opus-5-5"
+        assert pricing._price_key("claude-opus-5-5") == "claude-opus-5-5"
 
     def test_fast(self):
-        key = pricing.price_key("claude-opus-5-5", "fast", 50_000)
+        key = pricing._price_key("claude-opus-5-5", "fast", 50_000)
         assert key == "claude-opus-5-5 (fast)"
-        assert pricing.base_model(key) == "claude-opus-5-5"
+        assert pricing._base_model(key) == "claude-opus-5-5"
 
     def test_haiku_5_5_long_prompt_is_over_100k(self):
-        assert pricing.price_key("claude-haiku-5-5", None, 100_000) == (
+        assert pricing._price_key("claude-haiku-5-5", None, 100_000) == (
             "claude-haiku-5-5"
         )
-        key = pricing.price_key("claude-haiku-5-5", None, 100_001)
+        key = pricing._price_key("claude-haiku-5-5", None, 100_001)
         assert key == "claude-haiku-5-5 (prompt >100K)"
-        assert pricing.base_model(key) == "claude-haiku-5-5"
+        assert pricing._base_model(key) == "claude-haiku-5-5"
 
     def test_us_only(self):
-        key = pricing.price_key("claude-opus-4-6", inference_geo="us")
+        key = pricing._price_key("claude-opus-4-6", inference_geo="us")
         assert key == "claude-opus-4-6 (US only)"
-        assert pricing.base_model(key) == "claude-opus-4-6"
-        assert pricing.price_key("claude-opus-4-6", inference_geo="global") == (
+        assert pricing._base_model(key) == "claude-opus-4-6"
+        assert pricing._price_key("claude-opus-4-6", inference_geo="global") == (
             "claude-opus-4-6"
         )
 
     def test_us_only_costs_extra_from_claude_4_6(self):
         # Earlier models can't run US-only; if one reports it, it pays
         # the standard rates.
-        assert pricing.price_key("claude-opus-4-5", inference_geo="us") == (
+        assert pricing._price_key("claude-opus-4-5", inference_geo="us") == (
             "claude-opus-4-5"
         )
 
+    def test_no_us_only_rates_on_models_that_arent_claude(self):
+        # Priced like Sonnet 5.5, but without its US-only rate.
+        assert pricing._price_key("gpt-4o", inference_geo="us") == "gpt-4o"
+        # A Claude model with no listed price still gets it.
+        assert pricing._price_key("claude-sonnet-6", inference_geo="us") == (
+            "claude-sonnet-6 (US only)"
+        )
+
     def test_rates_combine(self):
-        key = pricing.price_key("claude-haiku-5-5", "fast", 150_000, inference_geo="us")
-        assert pricing.base_model(key) == "claude-haiku-5-5"
+        key = pricing._price_key(
+            "claude-haiku-5-5", "fast", 150_000, inference_geo="us"
+        )
+        assert pricing._base_model(key) == "claude-haiku-5-5"
         # $0.50 long-prompt input, doubled by fast mode, 1.1x for US-only
         assert measure_usage._model_cost_scale(key) == pytest.approx(0.50 * 2 * 1.1 / 2)
 
     def test_no_long_prompt_rates_on_other_models(self):
-        assert pricing.price_key("claude-haiku-4-5", None, 500_000) == (
+        assert pricing._price_key("claude-haiku-4-5", None, 500_000) == (
             "claude-haiku-4-5"
         )
-        assert pricing.price_key("claude-fable-5-2", None, 500_000) == (
+        assert pricing._price_key("claude-fable-5-2", None, 500_000) == (
             "claude-fable-5-2"
         )
 
@@ -408,7 +418,7 @@ class TestPriceKey:
             "cache_read_input_tokens": 100,
             "cache_creation_input_tokens": 1000,
         }
-        assert pricing.prompt_tokens(usage) == 1110
+        assert pricing._prompt_tokens(usage) == 1110
 
     @pytest.mark.parametrize(
         "key, input_price, cache_read_rate",
@@ -592,7 +602,7 @@ class TestModelNames:
         ],
     )
     def test_label(self, key, label):
-        assert pricing.model_label(key) == label
+        assert pricing._model_label(key) == label
 
     @pytest.mark.parametrize(
         "key, tag",
@@ -613,14 +623,14 @@ class TestModelNames:
         ],
     )
     def test_tag(self, key, tag):
-        assert pricing.model_tag(key) == tag
+        assert pricing._model_tag(key) == tag
 
     def test_rates_note(self):
-        assert pricing.rates_note("claude-opus-5-5") == ""
-        assert pricing.rates_note("claude-opus-5-5 (fast) (US only)") == (
+        assert pricing._rates_note("claude-opus-5-5") == ""
+        assert pricing._rates_note("claude-opus-5-5 (fast) (US only)") == (
             "fast mode, 2x, US-only inference, 1.1x"
         )
-        assert pricing.rates_note("claude-haiku-5-5 (prompt >100K)") == (
+        assert pricing._rates_note("claude-haiku-5-5 (prompt >100K)") == (
             "prompt over 100K tokens, 5x"
         )
 
@@ -629,15 +639,15 @@ class TestGuessedPrices:
     """Costs of a model with no known price come with a warning."""
 
     def test_price_warning(self):
-        assert pricing.price_warning("claude-opus-5-5") is None
-        assert pricing.price_warning("claude-opus-5-5 (fast)") is None
-        assert pricing.price_warning("claude-sonnet-6") == (
+        assert pricing._price_warning("claude-opus-5-5") is None
+        assert pricing._price_warning("claude-opus-5-5 (fast)") is None
+        assert pricing._price_warning("claude-sonnet-6") == (
             "no known price, priced like sonnet-5-5 ($2/M input)"
         )
-        assert pricing.price_warning("claude-opus-6 (fast)") == (
+        assert pricing._price_warning("claude-opus-6 (fast)") == (
             "no known price, priced like opus-5-5 ($4/M input)"
         )
-        assert pricing.price_warning("gpt-4o") == (
+        assert pricing._price_warning("gpt-4o") == (
             "not a known Claude model, priced like sonnet-5-5 ($2/M input)"
         )
 
@@ -650,7 +660,7 @@ class TestGuessedPrices:
             "unknown": zero,
             "<synthetic>": zero,
         }
-        assert pricing.unpriced_models(tokens) == ["claude-sonnet-6"]
+        assert pricing._unpriced_models(tokens) == ["claude-sonnet-6"]
 
     def test_metrics_and_summary_warn(self, tmp_path):
         path = tmp_path / "s.jsonl"
@@ -1484,10 +1494,9 @@ class TestCostBreakdown:
             "ephemeral_5m_input_tokens": 40,
             "ephemeral_1h_input_tokens": 60,
         }
-        cost = measure_usage.cost_breakdown(tokens)
-        # 100*1 + 100*5 + 40*1.25 + 60*2.0 + 100*0.05 = 100+500+50+120+5 = 775
-        # (cache reads default to the unit's rate, Sonnet 5.5's 0.05x)
-        assert cost["total"] == pytest.approx(775.0)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
+        # 100*1 + 100*5 + 40*1.25 + 60*2.0 + 100*0.1 = 100+500+50+120+10 = 780
+        assert cost["total"] == pytest.approx(780.0)
 
     def test_fallback_without_tiers(self):
         tokens = {
@@ -1496,15 +1505,10 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 100,
             "cache_read_input_tokens": 100,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         # Fallback: 100*1.25 for cache creation
-        # 100*1 + 100*5 + 100*1.25 + 100*0.05 = 730
-        assert cost["total"] == pytest.approx(730.0)
-
-    def test_cache_read_rate_defaults_to_the_units(self):
-        tokens = {"cache_read_input_tokens": 1000}
-        cost = measure_usage.cost_breakdown(tokens)
-        assert cost["costs"]["cache_read_input_tokens"] == pytest.approx(50.0)
+        # 100*1 + 100*5 + 100*1.25 + 100*0.1 = 735
+        assert cost["total"] == pytest.approx(735.0)
 
     def test_cache_read_rate(self):
         tokens = {"cache_read_input_tokens": 1000}
@@ -1531,7 +1535,7 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 0,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         pct_map = dict(cost["percentages"])
         assert pct_map["Output"] > 99
 
@@ -1542,13 +1546,13 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 100000,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         pct_map = dict(cost["percentages"])
         assert pct_map["Cache read"] > 90
 
     def test_zero_tokens(self):
         tokens = dict.fromkeys(measure_usage.TOKEN_KEYS, 0)
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         assert cost["total"] == 0
 
     def test_percentages_sorted_descending(self):
@@ -1558,7 +1562,7 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 50,
             "cache_read_input_tokens": 1000,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         pcts = [pct for _, pct in cost["percentages"]]
         assert pcts == sorted(pcts, reverse=True)
 
@@ -1569,7 +1573,7 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 0,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         # Input is ~0.002%, should be filtered out
         labels = [label for label, _ in cost["percentages"]]
         assert "Input" not in labels
@@ -3548,7 +3552,7 @@ class TestTurnSeq:
             return {
                 "kind": "turn",
                 "turn_num": num,
-                "model": pricing.base_model(key),
+                "model": pricing._base_model(key),
                 "price_key": key,
                 "cache_w": cache_w,
             }

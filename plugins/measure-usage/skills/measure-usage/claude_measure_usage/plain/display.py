@@ -8,7 +8,7 @@ from ..metrics import (
     cost_breakdown,
     model_aware_cost_breakdown,
 )
-from ..pricing import model_label, price_warning, unpriced_models
+from ..pricing import _model_label, _price_warning, _unpriced_models
 
 
 def format_metrics(metrics):
@@ -64,12 +64,12 @@ def format_metrics(metrics):
                 f" ≈{_fmt_k(est.get('added_tokens', 0))} output tokens added"
             )
 
-        unpriced = unpriced_models(tokens_by_model)
+        unpriced = _unpriced_models(tokens_by_model)
         if unpriced:
             lines.append(
                 "Warning: prices are guessed for some models, so costs may be wrong:"
             )
-            lines.extend(f"  {model}: {price_warning(model)}" for model in unpriced)
+            lines.extend(f"  {model}: {_price_warning(model)}" for model in unpriced)
 
     # Per-model breakdown (only if multiple models used tokens). A model
     # billed at other rates (fast mode, ...) gets a row per rate.
@@ -86,7 +86,7 @@ def format_metrics(metrics):
             mc = cost_breakdown(mtokens, _model_cache_read_rate(key))
             scaled = round(mc["total"] * scale)
             pct = scaled / total * 100 if total > 0 else 0
-            model_rows.append((pct, model_label(key), scaled))
+            model_rows.append((pct, _model_label(key), scaled))
         model_rows.sort(key=lambda x: -x[0])
         pct_strs = [_fmt_pct(p) for p, _, _ in model_rows]
         max_mpct = max(len(s) for s in pct_strs)

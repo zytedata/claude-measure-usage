@@ -11,10 +11,9 @@ from .parse import (
 )
 
 from .pricing import (
-    _UNIT_CACHE_READ_RATE,
     _model_cache_read_rate,
     _model_cost_scale,
-    unpriced_models,
+    _unpriced_models,
 )
 
 
@@ -40,12 +39,12 @@ COST_LABELS = {
 }
 
 
-def cost_breakdown(tokens, cache_read_rate=_UNIT_CACHE_READ_RATE):
+def cost_breakdown(tokens, cache_read_rate):
     """Compute cost in input-equivalent tokens with percentage breakdown.
 
     Ratios (the same on every Claude model except for cache reads):
-        cache read = ``cache_read_rate`` (``_model_cache_read_rate`` of
-        the tokens' model; by default the unit's, Sonnet 5.5's 0.05x),
+        cache read = ``cache_read_rate``, the ``_model_cache_read_rate``
+        of the tokens' model (0.1x on most models),
         input = 1x, cache write 5m = 1.25x, cache write 1h = 2.0x,
         output = 5x
 
@@ -439,7 +438,7 @@ def compute_metrics_from_parsed(parsed, tree, start_ts, now=None):
         "output_estimated": merged_output_estimated,
         # Models whose prices are guessed (unknown, or a version newer
         # than the price table), so the costs above may be wrong.
-        "unpriced_models": unpriced_models(all_tokens_by_model),
+        "unpriced_models": _unpriced_models(all_tokens_by_model),
         "tree": tree,
         "main": {
             "tokens_by_model": main["tokens_by_model"],

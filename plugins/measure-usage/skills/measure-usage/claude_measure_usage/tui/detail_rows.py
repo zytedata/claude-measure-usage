@@ -23,7 +23,7 @@ from ..metrics import (
     turn_inherit_seq,
     turn_own_seq,
 )
-from ..pricing import base_model, model_tag
+from ..pricing import _dominant_model, _model_tag
 from ..turns_label import short_agent_id, turn_label
 from .format import short_tokens
 
@@ -215,7 +215,7 @@ def _turn_row(
         ctx=short_tokens(t.get("ctx", 0)),
         # The model with its version and any other rates the turn was
         # billed at: ``opus5.5 fast``.
-        model=model_tag(t.get("price_key") or t.get("model", "")),
+        model=_model_tag(t.get("price_key") or t.get("model", "")),
         in_tokens=short_tokens(t.get("in_tokens", 0)),
         # "≈" marks output estimated from content length because the
         # transcript never recorded this turn's final usage.
@@ -272,7 +272,7 @@ def _subagent_row(child: dict, t0: float) -> DetailRow:
     took_str = _fmt_subagent_took(sub_rows)
     when_str = _fmt_subagent_when(sub_rows, t0)
 
-    dominant = _dominant_model_tokens(child.get("tokens_by_model") or {})
+    dominant = _dominant_model(child.get("tokens_by_model") or {})
 
     return DetailRow(
         kind="subagent",
@@ -282,7 +282,7 @@ def _subagent_row(child: dict, t0: float) -> DetailRow:
         cost=short_tokens(round(subtree_seq)),
         what=label,
         ctx=short_tokens(child.get("peak_context_tokens", 0)),
-        model=model_tag(dominant),
+        model=_model_tag(dominant),
         raw={"subagent": child, "subtree_seq": subtree_seq},
     )
 
@@ -512,16 +512,6 @@ def _node_subtree_seq(node: dict) -> float:
     for child in node.get("children", []):
         total += _node_subtree_seq(child)
     return total
-
-
-def _dominant_model_tokens(tokens_by_model: dict) -> str:
-    totals = {}
-    for key, counts in tokens_by_model.items():
-        # Usage at a model's other rates (fast, long prompt) has its own
-        # key; count it toward the model.
-        model = base_model(key)
-        totals[model] = totals.get(model, 0) + sum(counts.values())
-    return max(totals, key=totals.get, default="")
 
 
 # ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ sys.path.insert(0, PACKAGE_DIR)
 # discovery
 # ---------------------------------------------------------------------------
 
+from claude_measure_usage import pricing  # noqa: E402
 from claude_measure_usage.tui import discovery  # noqa: E402
 
 
@@ -251,10 +252,10 @@ class TestDominantModel:
             "claude-opus-4-6": {"input_tokens": 100, "output_tokens": 10},
             "claude-haiku-4-5": {"input_tokens": 10_000, "output_tokens": 500},
         }
-        assert discovery._dominant_model(tokens_by_model) == "claude-haiku-4-5"
+        assert pricing._dominant_model(tokens_by_model) == "claude-haiku-4-5"
 
     def test_empty(self):
-        assert discovery._dominant_model({}) == ""
+        assert pricing._dominant_model({}) == ""
 
     def test_counts_other_rates_toward_the_model(self):
         tokens_by_model = {
@@ -262,10 +263,7 @@ class TestDominantModel:
             "claude-opus-5-5": {"input_tokens": 300},
             "claude-opus-5-5 (fast)": {"input_tokens": 300},
         }
-        assert discovery._dominant_model(tokens_by_model) == "claude-opus-5-5"
-        assert detail_rows._dominant_model_tokens(tokens_by_model) == (
-            "claude-opus-5-5"
-        )
+        assert pricing._dominant_model(tokens_by_model) == "claude-opus-5-5"
 
 
 class TestModelRatesAndGuessedPrices:

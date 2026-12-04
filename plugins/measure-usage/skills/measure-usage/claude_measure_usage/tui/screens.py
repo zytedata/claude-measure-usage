@@ -41,11 +41,11 @@ from ..metrics import (
 # ("plain mustn't load textual") still holds.
 from ..plain.display import format_metrics
 from ..pricing import (
-    base_model,
-    model_tag,
-    price_warning,
-    rates_note,
-    unpriced_models,
+    _dominant_model,
+    _model_tag,
+    _price_warning,
+    _rates_note,
+    _unpriced_models,
 )
 from ..turns_label import short_agent_id
 from .detail_rows import (
@@ -428,7 +428,7 @@ class SessionScreen(Screen):
                     short_tokens(entry.total_seq_tokens)
                     + ("?" if entry.unpriced_models else ""),
                     short_tokens(entry.peak_context_tokens),
-                    model_tag(entry.dominant_model),
+                    _model_tag(entry.dominant_model),
                     (entry.first_user_message or "").replace("\n", " ")[:120],
                     key=str(entry.transcript_path),
                 )
@@ -791,10 +791,10 @@ class SessionDetailScreen(Screen):
             f"{parsed.get('turn_count', 0)} turns",
             cost,
             f"peak ctx {short_tokens(parsed.get('peak_context_tokens', 0))}",
-            f"model {model_tag(dominant) or '—'}",
+            f"model {_model_tag(dominant) or '—'}",
         ]
         text = Text("  ·  ".join(parts))
-        unpriced = unpriced_models(session_tokens)
+        unpriced = _unpriced_models(session_tokens)
         if unpriced:
             text.append(
                 "\nWarning: prices are guessed for the models marked ?,"
@@ -802,7 +802,7 @@ class SessionDetailScreen(Screen):
                 style="bold yellow",
             )
             for model in unpriced:
-                text.append(f"\n  {model}: {price_warning(model)}", style="yellow")
+                text.append(f"\n  {model}: {_price_warning(model)}", style="yellow")
         return text
 
     def action_cycle_sort(self) -> None:
@@ -994,17 +994,6 @@ class SessionDetailScreen(Screen):
         )
 
 
-def _dominant_model(tokens_by_model: dict) -> str:
-    """Pick the model with the most raw tokens across all categories."""
-    totals = {}
-    for key, counts in tokens_by_model.items():
-        # Usage at a model's other rates (fast, long prompt) has its own
-        # key; count it toward the model.
-        model = base_model(key)
-        totals[model] = totals.get(model, 0) + sum(counts.values())
-    return max(totals, key=totals.get, default="")
-
-
 class _FilterInput(Input):
     """Input that swallows Esc to dismiss the filter bar.
 
@@ -1158,10 +1147,10 @@ class TurnDetailModal(ModalScreen):
         model = self._turn.get("model")
         key = self._turn.get("price_key") or model or ""
         lines = [f"Model:    {t_or_dash(model)}"]
-        if rates_note(key):
-            lines.append(f"Rates:    {rates_note(key)}")
-        if model and price_warning(model):
-            lines.append(f"Price:    {price_warning(model)}; cost may be wrong")
+        if _rates_note(key):
+            lines.append(f"Rates:    {_rates_note(key)}")
+        if model and _price_warning(model):
+            lines.append(f"Price:    {_price_warning(model)}; cost may be wrong")
         lines += [
             (
                 f"Cost:     {short_tokens(round(b.cost))} "

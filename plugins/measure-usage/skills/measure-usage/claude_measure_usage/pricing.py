@@ -50,33 +50,33 @@ _PRICE_FAMILY = {"mythos": "fable"}
 # Sonnet, Sonnet 5.5, $2 per million tokens. An unknown model is priced like
 # it.
 _UNIT_MODEL = ("sonnet", (5, 5))
-_UNIT_INPUT_PRICE, _UNIT_CACHE_READ_RATE = _MODEL_PRICES[_UNIT_MODEL]
+_UNIT_INPUT_PRICE = _MODEL_PRICES[_UNIT_MODEL][0]
 
 # Haiku 5.5 bills a request whose prompt (input + cache reads + cache
 # writes) is over 100K tokens at higher rates: $0.50/MTok input, the same
 # multipliers. Each request is priced on its own; earlier, shorter requests
 # keep the lower rates.
-LONG_PROMPT_THRESHOLD = 100_000
+_LONG_PROMPT_THRESHOLD = 100_000
 _LONG_PROMPT_PRICES = {("haiku", (5, 5)): 0.50}
-LONG_PROMPT_SUFFIX = " (prompt >100K)"
+_LONG_PROMPT_SUFFIX = " (prompt >100K)"
 
 # Fast mode doubles every rate: $16 / $80 per MTok on Fable / Mythos 5.2,
 # $8 / $40 on Opus 5.5, $10 / $50 on Opus 5, with the caching multipliers on
 # top. The pricing page lists no other model, so a fast request on any other
 # model is priced at 2x too. A response that ran fast reports
 # ``usage.speed == "fast"``.
-FAST_MULTIPLIER = 2.0
-FAST_SUFFIX = " (fast)"
+_FAST_MULTIPLIER = 2.0
+_FAST_SUFFIX = " (fast)"
 
 # US-only inference (``usage.inference_geo == "us"``) costs 1.1x on every
 # token type on Claude 4.6 and later models, on top of the other rates.
 # Earlier models can't run it. The default, "global", costs the standard
 # rates.
-US_ONLY_MULTIPLIER = 1.1
-US_ONLY_SUFFIX = " (US only)"
+_US_ONLY_MULTIPLIER = 1.1
+_US_ONLY_SUFFIX = " (US only)"
 _US_ONLY_FROM_VERSION = (4, 6)
 
-_SUFFIXES = (FAST_SUFFIX, US_ONLY_SUFFIX, LONG_PROMPT_SUFFIX)
+_SUFFIXES = (_FAST_SUFFIX, _US_ONLY_SUFFIX, _LONG_PROMPT_SUFFIX)
 
 _FAMILIES = "fable|mythos|opus|sonnet|haiku"
 # claude-opus-4-1-20250805, claude-fable-5-2, and the same names with a
@@ -101,9 +101,9 @@ _FAMILY_TAGS = {
     "haiku": "haik",
 }
 _MODIFIER_TAGS = {
-    FAST_SUFFIX: "fast",
-    US_ONLY_SUFFIX: "US",
-    LONG_PROMPT_SUFFIX: ">100K",
+    _FAST_SUFFIX: "fast",
+    _US_ONLY_SUFFIX: "US",
+    _LONG_PROMPT_SUFFIX: ">100K",
 }
 
 
@@ -166,7 +166,7 @@ def _split_price_key(key):
     return key, suffixes
 
 
-def prompt_tokens(usage):
+def _prompt_tokens(usage):
     """A request's prompt length: input, cache reads and cache writes."""
     return (
         (usage.get("input_tokens", 0) or 0)
@@ -175,20 +175,23 @@ def prompt_tokens(usage):
     )
 
 
-def price_key(model, speed=None, prompt_length=0, inference_geo=None):
+def _price_key(model, speed=None, prompt_length=0, inference_geo=None):
     """The key a request's usage is grouped and priced under."""
     entry, _ = _priced_as(model)
     key = model
     if speed == "fast":
-        key += FAST_SUFFIX
-    if inference_geo == "us" and entry[1] >= _US_ONLY_FROM_VERSION:
-        key += US_ONLY_SUFFIX
-    if prompt_length > LONG_PROMPT_THRESHOLD and entry in _LONG_PROMPT_PRICES:
-        key += LONG_PROMPT_SUFFIX
+        key += _FAST_SUFFIX
+    # A model that isn't Claude is priced like Sonnet 5.5, but has no
+    # US-only rate.
+    is_claude = _parse_model(model)[0] is not None
+    if inference_geo == "us" and is_claude and entry[1] >= _US_ONLY_FROM_VERSION:
+        key += _US_ONLY_SUFFIX
+    if prompt_length > _LONG_PROMPT_THRESHOLD and entry in _LONG_PROMPT_PRICES:
+        key += _LONG_PROMPT_SUFFIX
     return key
 
 
-def base_model(key):
+def _base_model(key):
     """The model ID of a price key."""
     return _split_price_key(key)[0]
 
@@ -198,12 +201,12 @@ def _model_price(key):
     model, suffixes = _split_price_key(key)
     entry, _ = _priced_as(model)
     input_price, cache_read_rate = _MODEL_PRICES[entry]
-    if LONG_PROMPT_SUFFIX in suffixes:
+    if _LONG_PROMPT_SUFFIX in suffixes:
         input_price = _LONG_PROMPT_PRICES.get(entry, input_price)
-    if FAST_SUFFIX in suffixes:
-        input_price *= FAST_MULTIPLIER
-    if US_ONLY_SUFFIX in suffixes:
-        input_price *= US_ONLY_MULTIPLIER
+    if _FAST_SUFFIX in suffixes:
+        input_price *= _FAST_MULTIPLIER
+    if _US_ONLY_SUFFIX in suffixes:
+        input_price *= _US_ONLY_MULTIPLIER
     return input_price, cache_read_rate
 
 
@@ -217,9 +220,9 @@ def _model_cache_read_rate(key):
     return _model_price(key)[1]
 
 
-def price_is_known(key):
+def _price_is_known(key):
     """Whether the model's prices are known, rather than guessed."""
-    return _priced_as(base_model(key))[1]
+    return _priced_as(_base_model(key))[1]
 
 
 def _entry_name(entry):
@@ -227,9 +230,9 @@ def _entry_name(entry):
     return f"{family}-{major}-{minor}" if minor else f"{family}-{major}"
 
 
-def price_warning(model):
+def _price_warning(model):
     """Why a model's cost is a guess, or None when its prices are known."""
-    model = base_model(model)
+    model = _base_model(model)
     entry, known = _priced_as(model)
     if known:
         return None
@@ -239,21 +242,38 @@ def price_warning(model):
     return f"no known price, priced like {price}"
 
 
-def unpriced_models(tokens_by_model):
+def _unpriced_models(tokens_by_model):
     """Model IDs in ``tokens_by_model`` whose cost is a guess.
 
     Only models that used tokens count, so Claude Code's ``<synthetic>``
     placeholder messages don't.
     """
     models = {
-        base_model(key)
+        _base_model(key)
         for key, counts in tokens_by_model.items()
-        if any(counts.values()) and not price_is_known(key)
+        if any(counts.values()) and not _price_is_known(key)
     }
     return sorted(models)
 
 
-def model_label(key):
+def _dominant_model(tokens_by_model):
+    """The model ID that accounts for the most raw tokens, or ``""``.
+
+    Ranks by total raw tokens (in + out + cache_r + cache_w) rather than
+    cost, because the model column is informational: "the model you used
+    most", not "the model that cost the most". A session that used Haiku
+    for thousands of turns and Opus for one shouldn't be labeled as Opus.
+    Usage at a model's other rates (fast, long prompt) counts toward the
+    model.
+    """
+    totals = {}
+    for key, counts in tokens_by_model.items():
+        model = _base_model(key)
+        totals[model] = totals.get(model, 0) + sum(counts.values())
+    return max(totals, key=totals.get, default="")
+
+
+def _model_label(key):
     """A model's name for per-model breakdowns: ``opus-5-5 (fast)``.
 
     The version is kept, since versions of one family cost different
@@ -265,12 +285,12 @@ def model_label(key):
         name = model.removeprefix("claude-")
     else:
         name = f"{family}-{major}" + (f"-{minor}" if minor is not None else "")
-    if not price_is_known(model):
+    if not _price_is_known(model):
         name += "?"
     return name + key[len(model) :]
 
 
-def model_tag(key):
+def _model_tag(key):
     """A short model name for per-turn tables: ``opus5.5``, ``opus5.5 fast``.
 
     The version follows a four-letter family tag; other rates follow as
@@ -288,7 +308,7 @@ def model_tag(key):
         tag = _FAMILY_TAGS[family] + str(major)
         if minor is not None:
             tag += f".{minor}"
-    if not price_is_known(model):
+    if not _price_is_known(model):
         tag += "?"
     for suffix in _SUFFIXES:
         if suffix in suffixes:
@@ -296,16 +316,18 @@ def model_tag(key):
     return tag
 
 
-def rates_note(key):
+def _rates_note(key):
     """What a price key adds to its model's standard rates, or ``""``."""
     model, suffixes = _split_price_key(key)
     entry, _ = _priced_as(model)
     notes = []
-    if FAST_SUFFIX in suffixes:
-        notes.append(f"fast mode, {FAST_MULTIPLIER:g}x")
-    if US_ONLY_SUFFIX in suffixes:
-        notes.append(f"US-only inference, {US_ONLY_MULTIPLIER:g}x")
-    if LONG_PROMPT_SUFFIX in suffixes and entry in _LONG_PROMPT_PRICES:
+    if _FAST_SUFFIX in suffixes:
+        notes.append(f"fast mode, {_FAST_MULTIPLIER:g}x")
+    if _US_ONLY_SUFFIX in suffixes:
+        notes.append(f"US-only inference, {_US_ONLY_MULTIPLIER:g}x")
+    if _LONG_PROMPT_SUFFIX in suffixes and entry in _LONG_PROMPT_PRICES:
         ratio = _LONG_PROMPT_PRICES[entry] / _MODEL_PRICES[entry][0]
-        notes.append(f"prompt over {LONG_PROMPT_THRESHOLD // 1000}K tokens, {ratio:g}x")
+        notes.append(
+            f"prompt over {_LONG_PROMPT_THRESHOLD // 1000}K tokens, {ratio:g}x"
+        )
     return ", ".join(notes)

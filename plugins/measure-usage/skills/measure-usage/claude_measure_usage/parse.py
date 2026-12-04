@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .output_estimation import OutputEstimator, output_content_chars
-from .pricing import price_key, prompt_tokens
+from .pricing import _price_key, _prompt_tokens
 
 TOKEN_KEYS = (
     "input_tokens",
@@ -348,10 +348,10 @@ class _TranscriptParser:
                 self._close_turn()
                 self.turn_count += 1
                 self.model = msg.get("model", "unknown")
-                self._cur_price_key = price_key(
+                self._cur_price_key = _price_key(
                     self.model,
                     speed=usage.get("speed"),
-                    prompt_length=prompt_tokens(usage),
+                    prompt_length=_prompt_tokens(usage),
                     inference_geo=usage.get("inference_geo"),
                 )
                 self._accumulate_usage(usage)
