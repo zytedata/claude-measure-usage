@@ -596,11 +596,13 @@ class SessionDetailScreen(Screen):
     ``Enter`` on a subagent row drills directly into a new
     :class:`SessionDetailScreen` for that subagent (stack grows);
     ``Enter`` on a non-turn row opens :class:`NonturnDetailModal`.
+    ``h`` shows the rows the timeline hides, dimmed and in italics.
     """
 
     BINDINGS = [
         Binding("s", "cycle_sort", "Sort"),
         Binding("slash", "open_filter", "Filter"),
+        Binding("h", "toggle_hidden", "Hidden rows"),
         Binding("i", "open_summary", "Summary"),
         Binding("r", "reload", "Reload"),
         Binding("escape", "back", "Back"),
@@ -635,11 +637,13 @@ class SessionDetailScreen(Screen):
         parsed: dict,
         tree: list[dict],
         transcript_path: Path | None = None,
+        show_hidden: bool = False,
     ) -> None:
         super().__init__()
         self._title = title
         self._parsed = parsed
         self._tree = tree
+        self._show_hidden = show_hidden
         # Only the top-level session detail screen carries a
         # transcript path; subagent drill-ins pass None because
         # their data comes from the parent session's agent tree,
@@ -662,7 +666,7 @@ class SessionDetailScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self._rows = build_detail_rows(self._parsed, self._tree)
+        self._rows = build_detail_rows(self._parsed, self._tree, self._show_hidden)
         self.query_one("#detail_header", Label).update(self._build_header_text())
 
         table = self.query_one(DataTable)
@@ -766,6 +770,8 @@ class SessionDetailScreen(Screen):
             parts.append(f"sort: {self._sort_mode} ▼")
         if self._filter_text:
             parts.append(f'filter: "{self._filter_text}"')
+        if self._show_hidden:
+            parts.append("hidden rows shown")
         return "  —  ".join(parts)
 
     def _build_header_text(self) -> Text:
@@ -841,6 +847,18 @@ class SessionDetailScreen(Screen):
             self._sort_mode = target.id
         self._repopulate_table()
 
+    def action_toggle_hidden(self) -> None:
+        """Show or hide the rows the timeline hides.
+
+        Those are Claude Code's own records (its log of each API
+        request, cost totals, ids) and state it writes again
+        unchanged; see ``parse.py``'s ``_is_hidden``. Sort and filter
+        stay as they are.
+        """
+        self._show_hidden = not self._show_hidden
+        self._rows = build_detail_rows(self._parsed, self._tree, self._show_hidden)
+        self._repopulate_table()
+
     def action_open_summary(self) -> None:
         """Show the full session-level summary.
 
@@ -884,7 +902,7 @@ class SessionDetailScreen(Screen):
         self._parsed = parse_transcript(path)
         sub_infos = find_subagent_transcripts(path, 0)
         self._tree = build_agent_tree(path, self._parsed, sub_infos)
-        self._rows = build_detail_rows(self._parsed, self._tree)
+        self._rows = build_detail_rows(self._parsed, self._tree, self._show_hidden)
         # Refresh the top-of-table header too — turn count and
         # totals may have changed since the screen first loaded.
         self.query_one("#detail_header", Label).update(self._build_header_text())
@@ -968,6 +986,7 @@ class SessionDetailScreen(Screen):
                 sub_title,
                 child,
                 child.get("children") or [],
+                show_hidden=self._show_hidden,
             )
         )
 
@@ -987,7 +1006,8 @@ class SessionDetailScreen(Screen):
                     "on a turn row opens the detail modal; on "
                     "a subagent footnote row drills into its "
                     "own detail screen. s cycles sort, / "
-                    "filters, i shows the session summary, r "
+                    "filters, h shows the rows the timeline "
+                    "hides, i shows the session summary, r "
                     "reloads from disk.\n"
                 ),
             )
@@ -1705,7 +1725,7 @@ def _cells_for(row: DetailRow):
     - **Non-turn rows** (user messages, attachments, compact
       boundaries, permission changes) render dim. They're
       structural anchors, not data the user is scanning for
-      hotspots.
+      hotspots. Hidden rows, shown with ``h``, are dim italics.
     """
     from rich.text import Text
 
@@ -1744,7 +1764,8 @@ def _cells_for(row: DetailRow):
                 styled.append(Text(c or "", style="cyan"))
         return styled
     # nonturn
-    return [Text(c or "", style="dim") for c in cells_raw]
+    style = "dim italic" if row.hidden else "dim"
+    return [Text(c or "", style=style) for c in cells_raw]
 
 
 def _model_color(model: str) -> str | None:

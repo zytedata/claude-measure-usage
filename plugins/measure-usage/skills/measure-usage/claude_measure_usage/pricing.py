@@ -215,6 +215,11 @@ def _model_cost_scale(key):
     return _model_price(key)[0] / _UNIT_INPUT_PRICE
 
 
+def _usd(seq):
+    """Dollars for an amount in the cost unit (Sonnet input-equivalent)."""
+    return seq * _UNIT_INPUT_PRICE / 1_000_000
+
+
 def _model_cache_read_rate(key):
     """The cache-read price as a multiple of the input price."""
     return _model_price(key)[1]

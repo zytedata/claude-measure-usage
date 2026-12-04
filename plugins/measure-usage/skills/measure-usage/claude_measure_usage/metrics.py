@@ -389,6 +389,7 @@ def compute_metrics_from_parsed(parsed, tree, start_ts, now=None):
     merged_turns = main["turn_count"]
     merged_user_messages = main["user_message_count"]
     merged_server_tool_use = dict(main["server_tool_use"])
+    merged_unanswered = main.get("unanswered_requests", 0)
     # Turns whose final usage never reached the transcript, and the
     # output tokens the parser estimated for them (see parse.py's
     # _finalize). Surfaced so renderers can mark totals approximate.
@@ -413,6 +414,7 @@ def compute_metrics_from_parsed(parsed, tree, start_ts, now=None):
         merged_user_messages += sub["user_message_count"]
         for key, val in sub["server_tool_use"].items():
             merged_server_tool_use[key] = merged_server_tool_use.get(key, 0) + val
+        merged_unanswered += sub.get("unanswered_requests", 0)
         for key in merged_output_estimated:
             merged_output_estimated[key] += (sub.get("output_estimated") or {}).get(
                 key, 0
@@ -436,6 +438,12 @@ def compute_metrics_from_parsed(parsed, tree, start_ts, now=None):
         "server_tool_use": merged_server_tool_use,
         "subagent_count": len(all_subagents),
         "output_estimated": merged_output_estimated,
+        # API requests with no response in the transcripts: no usage
+        # was recorded for them, so the totals above leave them out.
+        "unanswered_requests": merged_unanswered,
+        # Claude Code's own dollar total (parse.py's
+        # _claude_code_cost). It covers the subagents too.
+        "claude_code_cost": main.get("claude_code_cost"),
         # Models whose prices are guessed (unknown, or a version newer
         # than the price table), so the costs above may be wrong.
         "unpriced_models": _unpriced_models(all_tokens_by_model),

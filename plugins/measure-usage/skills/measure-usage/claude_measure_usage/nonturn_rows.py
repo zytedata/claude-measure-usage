@@ -230,6 +230,17 @@ def _build_file_history_snapshot(entry, msg):
     return ("file-history-snapshot", f"[file-history-snapshot] {tag}{suffix}")
 
 
+def _build_api_request(entry, msg):
+    model = (entry.get("params") or {}).get("model") or ""
+    return ("api-request", f"[api-request] {model}".rstrip())
+
+
+def _build_cost_state(entry, msg):
+    usd = entry.get("totalCostUSD")
+    total = f" ${usd:.2f}" if isinstance(usd, (int, float)) else ""
+    return ("cost-state", f"[cost-state]{total}")
+
+
 def _build_ai_title(entry, msg):
     return ("ai-title", f"[ai-title] {_preview(entry.get('aiTitle') or '')}".rstrip())
 
@@ -270,6 +281,8 @@ _BUILDERS = {
     "progress": _build_progress,
     "queue-operation": _build_queue_operation,
     "file-history-snapshot": _build_file_history_snapshot,
+    "api-request": _build_api_request,
+    "cost-state": _build_cost_state,
     "ai-title": _build_ai_title,
     "custom-title": _build_custom_title,
     "agent-name": _build_agent_name,

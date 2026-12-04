@@ -8,7 +8,7 @@ from ..metrics import (
     cost_breakdown,
     model_aware_cost_breakdown,
 )
-from ..pricing import _model_label, _price_warning, _unpriced_models
+from ..pricing import _model_label, _price_warning, _unpriced_models, _usd
 
 
 def format_metrics(metrics):
@@ -64,6 +64,8 @@ def format_metrics(metrics):
                 f" ≈{_fmt_k(est.get('added_tokens', 0))} output tokens added"
             )
 
+        lines.append(_format_api_price(total, metrics))
+
         unpriced = _unpriced_models(tokens_by_model)
         if unpriced:
             lines.append(
@@ -100,6 +102,11 @@ def format_metrics(metrics):
 
     # Turns, user messages, subagents
     lines.append(f"Model turns: {metrics['turn_count']}")
+    if metrics.get("unanswered_requests"):
+        lines.append(
+            f"Requests with no response: {metrics['unanswered_requests']}"
+            " (no usage recorded, so not counted above)"
+        )
     if metrics.get("user_message_count"):
         lines.append(f"User messages: {metrics['user_message_count']}")
     # Tool calls table
@@ -120,6 +127,25 @@ def format_metrics(metrics):
         lines.extend(_format_tree(tree, metrics.get("main", {})))
 
     return "\n".join(lines)
+
+
+def _format_api_price(total, metrics):
+    """The total in dollars, with Claude Code's own count when it has one.
+
+    Claude Code's count is partial when turns of the main transcript
+    came after its last record.
+    """
+    line = f"API price: ${_usd(total):.2f}"
+    own = metrics.get("claude_code_cost")
+    if not own:
+        return line
+    details = [f"Claude Code's own count: ${own['usd']:.2f}"]
+    main_turns = (metrics.get("main") or {}).get("turn_count", 0)
+    if own["through_turn"] < main_turns:
+        details.append(f"through turn {own['through_turn']} of {main_turns}")
+    if own["unpriced"]:
+        details.append("without the models it has no price for")
+    return f"{line} ({', '.join(details)})"
 
 
 def _format_tool_table(lines, metrics):

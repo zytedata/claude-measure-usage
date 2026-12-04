@@ -280,6 +280,7 @@ comes from the parent's agent tree rather than a standalone file.
 | `esc` | — | back | back one level |
 | `s` | — | — | cycle sort |
 | `/` | — | — | filter |
+| `h` | — | — | show / hide hidden rows |
 | `i` | — | summary overlay | summary overlay |
 | `r` | rescan tree | re-parse project | re-parse transcript |
 | `q` | quit | quit | quit |

@@ -87,9 +87,12 @@ Three kinds of rows share the table:
   compact boundaries, permission-mode changes. `↵` opens a payload
   modal with the full, untruncated content. Records Claude Code keeps
   for itself, such as its log of each API request and the account ids,
-  get no row. The mode, permission mode, session title and PR link,
-  which Claude Code writes again on every turn, show only when they
-  change.
+  are hidden. So are the mode, permission mode, session title and PR
+  link when Claude Code writes them again unchanged, as it does on
+  every turn: they show only when they change. `h` shows the hidden
+  rows, in dim italics, and `↵` on one shows its full record. An API
+  request that got no response reads `[api-request] <model> · no
+  response`.
 
 Two picker screens lead here — the whole app is a stack (projects →
 sessions → session detail → modals) where `↵` drills in and `esc`
@@ -113,6 +116,7 @@ projects stay responsive while loading.
 | `esc` | Back one level (modal → table → sessions → projects) |
 | `s` | Cycle sort (natural → took → cost → own → carry → caused); clicking a column header also sorts |
 | `/` | Filter rows by substring on the `what` column |
+| `h` | Show or hide the rows the timeline hides |
 | `i` | Session summary overlay (totals, per-tool cost, agent tree) |
 | `r` | Reload from disk |
 | `q` | Quit |
@@ -194,6 +198,26 @@ requests show up as separate entries in per-model breakdowns, such as
 `haiku-5-5 (prompt >100K)` or `opus-5-5 (fast)`. Prices are from
 [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
 as of December 2026.
+
+### Dollars, and Claude Code's own count
+
+The summary overlay (`i`) gives the session's total in dollars at API
+list prices: `API price: $4.21`. Next to it, when the transcript has
+one, is Claude Code's own count, from the cost totals it writes into
+the transcript as a run of Claude Code ends: `(Claude Code's own count:
+$4.36)`. It covers the subagents, as the total does, and also requests
+no transcript records, such as calls to Haiku, so it usually comes out
+a few percent higher. A run that is still going, or that ended without
+writing a record, isn't in it; when turns come after the last record,
+the line says which turn the count goes through. A span
+(`/measure-usage start`) shows no count, since each record totals a
+whole run.
+
+`Requests with no response` counts the API requests Claude Code logged
+that no response in the transcript answers. Usually another request
+follows straight away, a retry; otherwise the user's next prompt or an
+interrupt. The transcript records no usage for them, so the totals
+leave them out, and whether they were billed is not known.
 
 ### `cost = own + carry`, and `caused`
 
