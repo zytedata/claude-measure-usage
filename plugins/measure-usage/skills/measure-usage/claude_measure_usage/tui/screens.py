@@ -26,7 +26,11 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from ..metrics import compute_metrics_from_parsed, model_aware_cost_breakdown
+from ..metrics import (
+    compute_metrics_from_parsed,
+    model_aware_cost_breakdown,
+    session_tokens_by_model,
+)
 
 # The summary modal deliberately reuses the plain text renderer's
 # format_metrics helper so the TUI and the /measure-usage skill
@@ -752,16 +756,26 @@ class SessionDetailScreen(Screen):
         """One-line header above the table with session-level totals."""
         parsed = self._parsed
         tbm = parsed.get("tokens_by_model") or {}
-        total_seq = 0.0
-        if tbm:
-            total_seq = model_aware_cost_breakdown(tbm)["total"]
+        # Cost covers the subagents too, as the summary overlay and
+        # each turn's cost column do; the part they add is shown
+        # separately so the total can be told apart from this
+        # transcript's own turns.
+        own_seq = round(model_aware_cost_breakdown(tbm)["total"])
+        total_seq = round(
+            model_aware_cost_breakdown(session_tokens_by_model(parsed, self._tree))[
+                "total"
+            ]
+        )
+        cost = f"{short_tokens(total_seq)} cost"
+        if total_seq > own_seq:
+            cost += f" ({short_tokens(total_seq - own_seq)} subagents)"
         # Dominant model — picked by raw token volume, not by Seq,
         # so a Haiku-heavy session isn't labelled "opus" just
         # because Opus is more expensive per-token.
         dominant = _dominant_model(tbm)
         parts = [
             f"{parsed.get('turn_count', 0)} turns",
-            f"{short_tokens(round(total_seq))} cost",
+            cost,
             f"peak ctx {short_tokens(parsed.get('peak_context_tokens', 0))}",
             f"model {tiny_model(dominant) or '—'}",
         ]

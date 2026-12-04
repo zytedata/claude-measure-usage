@@ -229,6 +229,20 @@ class TestDiscoverSessions:
         [e] = discovery.discover_sessions(proj)
         assert e.first_user_message is None
 
+    def test_total_counts_subagents(self, tmp_path):
+        # The session list shows the same total as the summary
+        # overlay: main transcript plus every agent in its tree,
+        # nested ones included (about 1.6K of main and 1.3K of
+        # subagents in this fixture).
+        import shutil
+
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        shutil.copy(FIXTURES / "with_nested_subagents.jsonl", proj / "s.jsonl")
+        shutil.copytree(FIXTURES / "with_nested_subagents", proj / "s")
+        [e] = discovery.discover_sessions(proj)
+        assert e.total_seq_tokens == pytest.approx(2914.58, abs=0.01)
+
 
 class TestDominantModel:
     def test_picks_highest_total_raw_tokens(self):
@@ -338,6 +352,34 @@ class TestBuildDetailRows:
                 assert r.cost == ""
                 assert r.own == ""
                 assert r.what
+
+
+class TestDetailHeader:
+    """The cost in the line above the detail table."""
+
+    def _header(self, parsed, tree):
+        from claude_measure_usage.tui.screens import SessionDetailScreen
+
+        return SessionDetailScreen("t", parsed, tree)._build_header_text()
+
+    def test_cost_counts_subagents(self):
+        # Same scope as the summary overlay and the session list:
+        # the nested child's cost is in the total too.
+        path = str(FIXTURES / "with_nested_subagents.jsonl")
+        parsed = parse_transcript(path)
+        tree = build_agent_tree(path, parsed, find_subagent_transcripts(path, 0))
+        assert "  ·  2.9K cost (1.3K subagents)  ·  " in self._header(parsed, tree)
+
+    def test_drilled_in_agent_counts_its_children(self):
+        path = str(FIXTURES / "with_nested_subagents.jsonl")
+        parsed = parse_transcript(path)
+        [node] = build_agent_tree(path, parsed, find_subagent_transcripts(path, 0))
+        header = self._header(node, node["children"])
+        assert "  ·  1.3K cost (477 subagents)  ·  " in header
+
+    def test_no_subagents_no_breakdown(self):
+        parsed = parse_transcript(str(FIXTURES / "basic_session.jsonl"))
+        assert "  ·  2.2K cost  ·  " in self._header(parsed, [])
 
 
 class TestCellStyling:
