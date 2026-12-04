@@ -3,10 +3,12 @@
 from functools import partial
 
 from ..metrics import (
+    _model_cache_read_rate,
     _model_cost_scale,
     cost_breakdown,
     model_aware_cost_breakdown,
 )
+from ..pricing import _model_label, _price_warning, _unpriced_models
 
 
 def format_metrics(metrics):
@@ -18,8 +20,8 @@ def format_metrics(metrics):
     # Token breakdown (Sonnet input-equivalent, normalized across models)
     tokens_by_model = metrics.get("tokens_by_model", {})
     mac = model_aware_cost_breakdown(tokens_by_model)
-    if mac["total"] > 0:
-        total = mac["total"]
+    total = mac["total"]
+    if total > 0:
         lines.append(f"Tokens: {_fmt_k(round(total))} (Sonnet input-equivalent)")
         cats = mac["categories"]
 
@@ -62,16 +64,29 @@ def format_metrics(metrics):
                 f" ≈{_fmt_k(est.get('added_tokens', 0))} output tokens added"
             )
 
-    # Per-model breakdown (only if multiple models)
-    if len(tokens_by_model) > 1:
+        unpriced = _unpriced_models(tokens_by_model)
+        if unpriced:
+            lines.append(
+                "Warning: prices are guessed for some models, so costs may be wrong:"
+            )
+            lines.extend(f"  {model}: {_price_warning(model)}" for model in unpriced)
+
+    # Per-model breakdown (only if multiple models used tokens). A model
+    # billed at other rates (fast mode, ...) gets a row per rate.
+    used = {
+        key: mtokens
+        for key, mtokens in tokens_by_model.items()
+        if any(mtokens.values())
+    }
+    if len(used) > 1:
         lines.append("By model:")
         model_rows = []
-        for model, mtokens in sorted(tokens_by_model.items()):
-            scale = _model_cost_scale(model)
-            mc = cost_breakdown(mtokens)
+        for key, mtokens in sorted(used.items()):
+            scale = _model_cost_scale(key)
+            mc = cost_breakdown(mtokens, _model_cache_read_rate(key))
             scaled = round(mc["total"] * scale)
             pct = scaled / total * 100 if total > 0 else 0
-            model_rows.append((pct, _short_model(model), scaled))
+            model_rows.append((pct, _model_label(key), scaled))
         model_rows.sort(key=lambda x: -x[0])
         pct_strs = [_fmt_pct(p) for p, _, _ in model_rows]
         max_mpct = max(len(s) for s in pct_strs)
@@ -194,29 +209,6 @@ def _fmt_k(tokens, use_m=True):
     if tokens >= 1000:
         return f"{tokens / 1000:.1f}K"
     return str(tokens)
-
-
-def _short_model(model_name):
-    """Shorten a model ID to its family name: fable, opus, sonnet, haiku."""
-    name = model_name.lower()
-    for family in ("fable", "opus", "sonnet", "haiku"):
-        if family in name:
-            return family
-    return model_name
-
-
-def _tiny_model(model_name):
-    """Shorten a model ID to a 4-char tag for dense tables: fabl, opus, sonn, haik."""
-    name = model_name.lower()
-    for family, tag in (
-        ("fable", "fabl"),
-        ("opus", "opus"),
-        ("sonnet", "sonn"),
-        ("haiku", "haik"),
-    ):
-        if family in name:
-            return tag
-    return (model_name or "")[:4]
 
 
 def _fmt_duration(duration_s):

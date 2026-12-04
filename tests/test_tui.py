@@ -4,6 +4,7 @@ Discovery helpers live in ``claude_measure_usage.tui.discovery``; the
 Textual screens are exercised end-to-end via ``App.run_test()``.
 """
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -24,6 +25,7 @@ sys.path.insert(0, PACKAGE_DIR)
 # discovery
 # ---------------------------------------------------------------------------
 
+from claude_measure_usage import pricing  # noqa: E402
 from claude_measure_usage.tui import discovery  # noqa: E402
 
 
@@ -232,7 +234,7 @@ class TestDiscoverSessions:
     def test_total_counts_subagents(self, tmp_path):
         # The session list shows the same total as the summary
         # overlay: main transcript plus every agent in its tree,
-        # nested ones included (about 1.6K of main and 1.3K of
+        # nested ones included (about 2.4K of main and 2.0K of
         # subagents in this fixture).
         import shutil
 
@@ -241,7 +243,7 @@ class TestDiscoverSessions:
         shutil.copy(FIXTURES / "with_nested_subagents.jsonl", proj / "s.jsonl")
         shutil.copytree(FIXTURES / "with_nested_subagents", proj / "s")
         [e] = discovery.discover_sessions(proj)
-        assert e.total_seq_tokens == pytest.approx(2914.58, abs=0.01)
+        assert e.total_seq_tokens == pytest.approx(4371.88, abs=0.01)
 
 
 class TestDominantModel:
@@ -250,10 +252,102 @@ class TestDominantModel:
             "claude-opus-4-6": {"input_tokens": 100, "output_tokens": 10},
             "claude-haiku-4-5": {"input_tokens": 10_000, "output_tokens": 500},
         }
-        assert discovery._dominant_model(tokens_by_model) == "claude-haiku-4-5"
+        assert pricing._dominant_model(tokens_by_model) == "claude-haiku-4-5"
 
     def test_empty(self):
-        assert discovery._dominant_model({}) == ""
+        assert pricing._dominant_model({}) == ""
+
+    def test_counts_other_rates_toward_the_model(self):
+        tokens_by_model = {
+            "claude-fable-5-2": {"input_tokens": 400},
+            "claude-opus-5-5": {"input_tokens": 300},
+            "claude-opus-5-5 (fast)": {"input_tokens": 300},
+        }
+        assert pricing._dominant_model(tokens_by_model) == "claude-opus-5-5"
+
+
+class TestModelRatesAndGuessedPrices:
+    """The TUI shows each turn's model version and rates, and warns when
+    a model's prices are guessed."""
+
+    def _turn(self, model, price_key):
+        return {
+            "kind": "turn",
+            "turn_num": 1,
+            "ts": 0.0,
+            "model": model,
+            "price_key": price_key,
+            "in_tokens": 100,
+            "out_tokens": 10,
+            "tool_calls": [],
+        }
+
+    def test_turn_row_model_cell_shows_version_and_rates(self):
+        turn = self._turn("claude-opus-5-5", "claude-opus-5-5 (fast)")
+        [row] = detail_rows.build_detail_rows({"rows": [turn]}, [])
+        assert row.model == "opus5.5 fast"
+
+    def test_turn_modal_names_rates_and_guessed_price(self):
+        from claude_measure_usage.tui.screens import TurnDetailModal
+
+        turn = self._turn("claude-sonnet-6", "claude-sonnet-6 (fast)")
+        [row] = detail_rows.build_detail_rows({"rows": [turn]}, [])
+        text = TurnDetailModal(row)._cost_text()
+        assert "Rates:    fast mode, 2x" in text
+        assert "Price:    no known price, priced like sonnet-5-5" in text
+
+    def test_turn_modal_quiet_for_known_standard_model(self):
+        from claude_measure_usage.tui.screens import TurnDetailModal
+
+        turn = self._turn("claude-opus-5-5", "claude-opus-5-5")
+        [row] = detail_rows.build_detail_rows({"rows": [turn]}, [])
+        text = TurnDetailModal(row)._cost_text()
+        assert "Rates:" not in text and "Price:" not in text
+
+    def test_detail_header_warns_for_main_and_subagent_models(self):
+        from claude_measure_usage.tui.screens import SessionDetailScreen
+
+        parsed = {
+            "turn_count": 1,
+            "tokens_by_model": {"claude-sonnet-6": {"input_tokens": 5}},
+        }
+        tree = [
+            {
+                "tokens_by_model": {"gpt-4o (fast)": {"input_tokens": 1}},
+                "children": [],
+            }
+        ]
+        header = SessionDetailScreen("t", parsed, tree)._build_header_text().plain
+        assert "prices are guessed" in header
+        assert "claude-sonnet-6: no known price" in header
+        assert "gpt-4o: not a known Claude model" in header
+
+    def test_detail_header_quiet_for_known_models(self):
+        from claude_measure_usage.tui.screens import SessionDetailScreen
+
+        parsed = {
+            "turn_count": 1,
+            "tokens_by_model": {"claude-opus-5-5": {"input_tokens": 5}},
+        }
+        header = SessionDetailScreen("t", parsed, [])._build_header_text().plain
+        assert "guessed" not in header
+        assert "model opus5.5" in header
+
+    def test_session_entry_lists_unpriced_models(self, tmp_path):
+        entry = {
+            "type": "assistant",
+            "timestamp": "2026-12-01T10:00:00Z",
+            "message": {
+                "id": "m1",
+                "model": "claude-sonnet-6",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 100, "output_tokens": 10},
+            },
+        }
+        path = tmp_path / "s.jsonl"
+        path.write_text(json.dumps(entry) + "\n")
+        assert discovery.load_session(path).unpriced_models == ("claude-sonnet-6",)
 
 
 # ---------------------------------------------------------------------------
@@ -368,18 +462,18 @@ class TestDetailHeader:
         path = str(FIXTURES / "with_nested_subagents.jsonl")
         parsed = parse_transcript(path)
         tree = build_agent_tree(path, parsed, find_subagent_transcripts(path, 0))
-        assert "  ·  2.9K cost (1.3K subagents)  ·  " in self._header(parsed, tree)
+        assert "  ·  4.4K cost (2.0K subagents)  ·  " in self._header(parsed, tree)
 
     def test_drilled_in_agent_counts_its_children(self):
         path = str(FIXTURES / "with_nested_subagents.jsonl")
         parsed = parse_transcript(path)
         [node] = build_agent_tree(path, parsed, find_subagent_transcripts(path, 0))
         header = self._header(node, node["children"])
-        assert "  ·  1.3K cost (477 subagents)  ·  " in header
+        assert "  ·  2.0K cost (716 subagents)  ·  " in header
 
     def test_no_subagents_no_breakdown(self):
         parsed = parse_transcript(str(FIXTURES / "basic_session.jsonl"))
-        assert "  ·  2.2K cost  ·  " in self._header(parsed, [])
+        assert "  ·  3.3K cost  ·  " in self._header(parsed, [])
 
 
 class TestCellStyling:
@@ -428,6 +522,21 @@ class TestCellStyling:
         cells = _cells_for(row)
         assert isinstance(cells[9], Text)
         assert "green" in str(cells[9].style)
+
+    @pytest.mark.parametrize(
+        "tag, color",
+        [
+            ("fabl5.2", "magenta"),
+            ("myth5.2 fast", "magenta"),
+            ("opus5.5", "red"),
+            ("haik4.5", "green"),
+        ],
+    )
+    def test_turn_row_model_tag_colored(self, tag, color):
+        from claude_measure_usage.tui.screens import _cells_for
+
+        cells = _cells_for(self._mk("turn", model=tag))
+        assert color in str(cells[9].style)
 
     def test_turn_row_fable_model_colored_magenta(self):
         from rich.text import Text
@@ -738,7 +847,6 @@ from claude_measure_usage.tui.format import (  # noqa: E402
     rel_time,
     short_datetime,
     short_tokens,
-    tiny_model,
 )
 
 
@@ -797,26 +905,6 @@ class TestShortDatetime:
 
     def test_none(self):
         assert short_datetime(None) == ""
-
-
-class TestTinyModel:
-    def test_fable(self):
-        assert tiny_model("claude-fable-5") == "fable"
-
-    def test_opus(self):
-        assert tiny_model("claude-opus-4-6") == "opus"
-
-    def test_sonnet(self):
-        assert tiny_model("claude-sonnet-4-5-20250514") == "sonnet"
-
-    def test_haiku(self):
-        assert tiny_model("claude-haiku-4-5-20251001") == "haiku"
-
-    def test_empty(self):
-        assert tiny_model("") == ""
-
-    def test_unknown_passes_through(self):
-        assert tiny_model("mystery-model") == "mystery-model"
 
 
 # ---------------------------------------------------------------------------

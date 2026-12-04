@@ -16,6 +16,7 @@ PACKAGE_DIR = str(
 sys.path.insert(0, PACKAGE_DIR)
 
 import claude_measure_usage as measure_usage  # noqa: E402
+from claude_measure_usage import pricing  # noqa: E402
 from claude_measure_usage.plain import commands as mu_commands  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -294,56 +295,436 @@ class TestFindSubagentTranscripts:
 
 
 class TestModelCostScale:
-    def test_fable(self):
-        assert measure_usage._model_cost_scale("claude-fable-5") == pytest.approx(
-            10 / 3
-        )
+    """The scale is the model's input price over the unit, Sonnet 5.5's $2/MTok."""
 
-    def test_mythos(self):
-        assert measure_usage._model_cost_scale("claude-mythos-5") == pytest.approx(
-            10 / 3
-        )
+    @pytest.mark.parametrize(
+        "model, input_price",
+        [
+            ("claude-fable-5-2", 8),
+            ("claude-mythos-5-2", 8),
+            ("claude-fable-5-1", 10),
+            ("claude-mythos-5-1", 10),
+            ("claude-fable-5", 10),
+            ("claude-mythos-5", 10),
+            ("claude-opus-5-5", 4),
+            ("claude-opus-5", 5),
+            ("claude-opus-4-8", 5),
+            ("claude-opus-4-7", 5),
+            ("claude-opus-4-6", 5),
+            ("claude-opus-4-5-20251101", 5),
+            ("claude-opus-4-1-20250805", 15),
+            ("claude-opus-4-20250514", 15),
+            ("claude-opus-4-0", 15),
+            ("claude-3-opus-20240229", 15),
+            ("claude-sonnet-5-5", 2),
+            ("claude-sonnet-5", 2),
+            ("claude-sonnet-4-6", 3),
+            ("claude-sonnet-4-5-20250929", 3),
+            ("claude-sonnet-4-20250514", 3),
+            ("claude-3-7-sonnet-20250219", 3),
+            ("claude-3-5-sonnet-20241022", 3),
+            ("claude-haiku-5-5", 0.1),
+            ("claude-haiku-4-5-20251001", 1),
+            ("claude-3-5-haiku-20241022", 0.8),
+            ("claude-3-haiku-20240307", 0.25),
+            # A date after a version without a minor isn't read as one.
+            ("claude-fable-5-20260301", 10),
+            # Vertex AI and Amazon Bedrock IDs
+            ("claude-opus-4@20250514", 15),
+            ("claude-opus-4-1@20250805", 15),
+            ("claude-3-5-sonnet-v2@20241022", 3),
+            ("us.anthropic.claude-opus-4-1-20250805-v1:0", 15),
+            ("anthropic.claude-3-haiku-20240307-v1:0", 0.25),
+            # A version with no price yet is priced like its family's latest.
+            ("claude-sonnet-6", 2),
+            ("claude-opus-4-9", 4),
+            ("claude-haiku-6", 0.1),
+            ("claude-mythos-preview", 8),
+        ],
+    )
+    def test_input_price(self, model, input_price):
+        assert measure_usage._model_cost_scale(model) == pytest.approx(input_price / 2)
 
-    def test_opus_current(self):
-        assert measure_usage._model_cost_scale("claude-opus-4-6") == pytest.approx(
-            5 / 3
-        )
-        assert measure_usage._model_cost_scale(
-            "claude-opus-4-5-20250301"
-        ) == pytest.approx(5 / 3)
-
-    def test_opus_future(self):
-        assert measure_usage._model_cost_scale("claude-opus-5-0") == pytest.approx(
-            5 / 3
-        )
-
-    def test_opus_legacy(self):
-        assert measure_usage._model_cost_scale("claude-opus-4-1-20250414") == 5.0
-        assert measure_usage._model_cost_scale("claude-3-opus-20240229") == 5.0
-
-    def test_sonnet(self):
-        assert measure_usage._model_cost_scale("claude-sonnet-4-6") == 1.0
-
-    def test_haiku_current(self):
-        assert measure_usage._model_cost_scale(
-            "claude-haiku-4-5-20251001"
-        ) == pytest.approx(1 / 3)
-
-    def test_haiku_future(self):
-        assert measure_usage._model_cost_scale("claude-haiku-5-0") == pytest.approx(
-            1 / 3
-        )
-
-    def test_haiku_legacy(self):
-        assert measure_usage._model_cost_scale(
-            "claude-3-5-haiku-20241022"
-        ) == pytest.approx(0.267)
-        assert measure_usage._model_cost_scale(
-            "claude-3-haiku-20240307"
-        ) == pytest.approx(0.267)
-
-    def test_unknown_defaults_to_sonnet(self):
+    def test_unknown_defaults_to_latest_sonnet(self):
         assert measure_usage._model_cost_scale("unknown") == 1.0
+        assert measure_usage._model_cost_scale("gpt-4o") == 1.0
+
+
+class TestPriceKey:
+    """Requests billed at a model's other rates get their own price key."""
+
+    def test_standard(self):
+        assert pricing._price_key("claude-opus-5-5", "standard", 50_000) == (
+            "claude-opus-5-5"
+        )
+        assert pricing._price_key("claude-opus-5-5") == "claude-opus-5-5"
+
+    def test_fast(self):
+        key = pricing._price_key("claude-opus-5-5", "fast", 50_000)
+        assert key == "claude-opus-5-5 (fast)"
+        assert pricing._base_model(key) == "claude-opus-5-5"
+
+    def test_haiku_5_5_long_prompt_is_over_100k(self):
+        assert pricing._price_key("claude-haiku-5-5", None, 100_000) == (
+            "claude-haiku-5-5"
+        )
+        key = pricing._price_key("claude-haiku-5-5", None, 100_001)
+        assert key == "claude-haiku-5-5 (prompt >100K)"
+        assert pricing._base_model(key) == "claude-haiku-5-5"
+
+    def test_us_only(self):
+        key = pricing._price_key("claude-opus-4-6", inference_geo="us")
+        assert key == "claude-opus-4-6 (US only)"
+        assert pricing._base_model(key) == "claude-opus-4-6"
+        assert pricing._price_key("claude-opus-4-6", inference_geo="global") == (
+            "claude-opus-4-6"
+        )
+
+    def test_us_only_costs_extra_from_claude_4_6(self):
+        # Earlier models can't run US-only; if one reports it, it pays
+        # the standard rates.
+        assert pricing._price_key("claude-opus-4-5", inference_geo="us") == (
+            "claude-opus-4-5"
+        )
+
+    def test_no_us_only_rates_on_models_that_arent_claude(self):
+        # Priced like Sonnet 5.5, but without its US-only rate.
+        assert pricing._price_key("gpt-4o", inference_geo="us") == "gpt-4o"
+        # A Claude model with no listed price still gets it.
+        assert pricing._price_key("claude-sonnet-6", inference_geo="us") == (
+            "claude-sonnet-6 (US only)"
+        )
+
+    def test_rates_combine(self):
+        key = pricing._price_key(
+            "claude-haiku-5-5", "fast", 150_000, inference_geo="us"
+        )
+        assert pricing._base_model(key) == "claude-haiku-5-5"
+        # $0.50 long-prompt input, doubled by fast mode, 1.1x for US-only
+        assert measure_usage._model_cost_scale(key) == pytest.approx(0.50 * 2 * 1.1 / 2)
+
+    def test_no_long_prompt_rates_on_other_models(self):
+        assert pricing._price_key("claude-haiku-4-5", None, 500_000) == (
+            "claude-haiku-4-5"
+        )
+        assert pricing._price_key("claude-fable-5-2", None, 500_000) == (
+            "claude-fable-5-2"
+        )
+
+    def test_prompt_tokens(self):
+        usage = {
+            "input_tokens": 10,
+            "output_tokens": 999,
+            "cache_read_input_tokens": 100,
+            "cache_creation_input_tokens": 1000,
+        }
+        assert pricing._prompt_tokens(usage) == 1110
+
+    @pytest.mark.parametrize(
+        "key, input_price, cache_read_rate",
+        [
+            # Haiku 5.5 over 100K: $0.50 input, cache reads $0.05 (0.1x)
+            ("claude-haiku-5-5 (prompt >100K)", 0.50, 0.1),
+            # Fast mode doubles every rate; the cache multipliers stay
+            ("claude-opus-5-5 (fast)", 8, 0.05),
+            ("claude-opus-5 (fast)", 10, 0.1),
+            ("claude-fable-5-2 (fast)", 16, 0.025),
+            ("claude-mythos-5-2 (fast)", 16, 0.025),
+            # US-only inference: 1.1x every rate
+            ("claude-opus-4-6 (US only)", 5.5, 0.1),
+            ("claude-opus-5-5 (fast) (US only)", 8.8, 0.05),
+        ],
+    )
+    def test_other_rates(self, key, input_price, cache_read_rate):
+        assert measure_usage._model_cost_scale(key) == pytest.approx(input_price / 2)
+        assert measure_usage._model_cache_read_rate(key) == cache_read_rate
+
+
+class TestParseOtherRates:
+    """The parser files each request under its price key."""
+
+    def _write(self, tmp_path, entries):
+        path = tmp_path / "rates.jsonl"
+        path.write_text("\n".join(json.dumps(e) for e in entries) + "\n")
+        return str(path)
+
+    def _assistant(self, msg_id, ts, model, usage):
+        return {
+            "type": "assistant",
+            "uuid": msg_id,
+            "timestamp": ts,
+            "sessionId": "s1",
+            "message": {
+                "role": "assistant",
+                "id": msg_id,
+                "model": model,
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": usage,
+            },
+        }
+
+    def test_haiku_5_5_requests_split_at_100k(self, tmp_path):
+        short = {
+            "input_tokens": 10,
+            "output_tokens": 100,
+            "cache_read_input_tokens": 90_000,
+        }
+        long = {
+            "input_tokens": 10,
+            "output_tokens": 100,
+            "cache_read_input_tokens": 150_000,
+        }
+        path = self._write(
+            tmp_path,
+            [
+                self._assistant(
+                    "m1", "2026-12-01T10:00:00Z", "claude-haiku-5-5", short
+                ),
+                self._assistant("m2", "2026-12-01T10:00:05Z", "claude-haiku-5-5", long),
+            ],
+        )
+        parsed = measure_usage.parse_transcript(path)
+        tbm = parsed["tokens_by_model"]
+        assert tbm["claude-haiku-5-5"]["cache_read_input_tokens"] == 90_000
+        assert (
+            tbm["claude-haiku-5-5 (prompt >100K)"]["cache_read_input_tokens"] == 150_000
+        )
+        t1, t2 = parsed["turns"]
+        # The row keeps the model the API reported; the price key says how it
+        # was billed.
+        assert t1["model"] == t2["model"] == "claude-haiku-5-5"
+        assert t1["price_key"] == "claude-haiku-5-5"
+        assert t2["price_key"] == "claude-haiku-5-5 (prompt >100K)"
+        # Per-turn costs add up to the session total.
+        total = measure_usage.model_aware_cost_breakdown(tbm)["total"]
+        assert sum(measure_usage.turn_seq(t) for t in (t1, t2)) == pytest.approx(total)
+        # The long turn pays 5x the short turn's rates.
+        assert measure_usage.turn_seq(t2) == pytest.approx(
+            (150_000 * 0.1 + 10 + 100 * 5) * 0.50 / 2
+        )
+
+    def test_fast_request(self, tmp_path):
+        std = {"input_tokens": 100, "output_tokens": 100, "speed": "standard"}
+        fast = {"input_tokens": 100, "output_tokens": 100, "speed": "fast"}
+        path = self._write(
+            tmp_path,
+            [
+                self._assistant("m1", "2026-12-01T10:00:00Z", "claude-opus-5-5", std),
+                self._assistant("m2", "2026-12-01T10:00:05Z", "claude-opus-5-5", fast),
+            ],
+        )
+        parsed = measure_usage.parse_transcript(path)
+        assert set(parsed["tokens_by_model"]) == {
+            "claude-opus-5-5",
+            "claude-opus-5-5 (fast)",
+        }
+        t1, t2 = parsed["turns"]
+        assert t2["price_key"] == "claude-opus-5-5 (fast)"
+        assert measure_usage.turn_seq(t2) == pytest.approx(
+            2 * measure_usage.turn_seq(t1)
+        )
+
+    def test_us_only_request(self, tmp_path):
+        usage = {"input_tokens": 100, "output_tokens": 100}
+        path = self._write(
+            tmp_path,
+            [
+                self._assistant(
+                    "m1",
+                    "2026-12-01T10:00:00Z",
+                    "claude-opus-5-5",
+                    {**usage, "inference_geo": "global"},
+                ),
+                self._assistant(
+                    "m2",
+                    "2026-12-01T10:00:05Z",
+                    "claude-opus-5-5",
+                    {**usage, "inference_geo": "us"},
+                ),
+            ],
+        )
+        parsed = measure_usage.parse_transcript(path)
+        t1, t2 = parsed["turns"]
+        assert t1["price_key"] == "claude-opus-5-5"
+        assert t2["price_key"] == "claude-opus-5-5 (US only)"
+        assert measure_usage.turn_seq(t2) == pytest.approx(
+            1.1 * measure_usage.turn_seq(t1)
+        )
+
+    def test_estimated_output_goes_to_the_price_key(self, tmp_path):
+        # No stop_reason: the final usage never reached the transcript,
+        # so the output is estimated from the text length.
+        entry = self._assistant(
+            "m1",
+            "2026-12-01T10:00:00Z",
+            "claude-opus-5-5",
+            {"input_tokens": 100, "output_tokens": 2, "speed": "fast"},
+        )
+        del entry["message"]["stop_reason"]
+        entry["message"]["content"] = [{"type": "text", "text": "word " * 2000}]
+        parsed = measure_usage.parse_transcript(self._write(tmp_path, [entry]))
+        [turn] = parsed["turns"]
+        assert turn["out_estimated"] and turn["out_tokens"] > 2
+        assert set(parsed["tokens_by_model"]) == {"claude-opus-5-5 (fast)"}
+        bucket = parsed["tokens_by_model"]["claude-opus-5-5 (fast)"]
+        assert bucket["output_tokens"] == turn["out_tokens"]
+
+    def test_tool_invocations_carry_price_key(self, tmp_path):
+        entry = self._assistant(
+            "m1",
+            "2026-12-01T10:00:00Z",
+            "claude-opus-5-5",
+            {"input_tokens": 100, "output_tokens": 100, "speed": "fast"},
+        )
+        entry["message"]["content"] = [
+            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"p": "x"}}
+        ]
+        parsed = measure_usage.parse_transcript(self._write(tmp_path, [entry]))
+        [inv] = parsed["tool_invocations"]
+        assert inv["model"] == "claude-opus-5-5"
+        assert inv["price_key"] == "claude-opus-5-5 (fast)"
+
+
+class TestModelNames:
+    @pytest.mark.parametrize(
+        "key, label",
+        [
+            ("claude-opus-5-5", "opus-5-5"),
+            ("claude-opus-5-5 (fast)", "opus-5-5 (fast)"),
+            ("claude-haiku-5-5 (prompt >100K)", "haiku-5-5 (prompt >100K)"),
+            ("claude-fable-5-20260301", "fable-5"),
+            ("claude-3-5-haiku-20241022", "haiku-3-5"),
+            ("claude-mythos-5-2", "mythos-5-2"),
+            # ? marks a guessed price
+            ("claude-sonnet-6", "sonnet-6?"),
+            ("gpt-4o (fast)", "gpt-4o? (fast)"),
+        ],
+    )
+    def test_label(self, key, label):
+        assert pricing._model_label(key) == label
+
+    @pytest.mark.parametrize(
+        "key, tag",
+        [
+            ("claude-fable-5-2", "fabl5.2"),
+            ("claude-mythos-5-1", "myth5.1"),
+            ("claude-opus-4-6", "opus4.6"),
+            ("claude-opus-4-20250514", "opus4"),
+            ("claude-sonnet-4-5-20250929", "sonn4.5"),
+            ("claude-haiku-4-5-20251001", "haik4.5"),
+            ("claude-opus-5-5 (fast)", "opus5.5 fast"),
+            ("claude-opus-4-6 (US only)", "opus4.6 US"),
+            ("claude-haiku-5-5 (prompt >100K)", "haik5.5 >100K"),
+            ("claude-sonnet-6", "sonn6?"),
+            ("mystery-model", "mystery-?"),
+            ("<synthetic>", "synth"),
+            ("", ""),
+        ],
+    )
+    def test_tag(self, key, tag):
+        assert pricing._model_tag(key) == tag
+
+    def test_rates_note(self):
+        assert pricing._rates_note("claude-opus-5-5") == ""
+        assert pricing._rates_note("claude-opus-5-5 (fast) (US only)") == (
+            "fast mode, 2x, US-only inference, 1.1x"
+        )
+        assert pricing._rates_note("claude-haiku-5-5 (prompt >100K)") == (
+            "prompt over 100K tokens, 5x"
+        )
+
+
+class TestGuessedPrices:
+    """Costs of a model with no known price come with a warning."""
+
+    def test_price_warning(self):
+        assert pricing._price_warning("claude-opus-5-5") is None
+        assert pricing._price_warning("claude-opus-5-5 (fast)") is None
+        assert pricing._price_warning("claude-sonnet-6") == (
+            "no known price, priced like sonnet-5-5 ($2/M input)"
+        )
+        assert pricing._price_warning("claude-opus-6 (fast)") == (
+            "no known price, priced like opus-5-5 ($4/M input)"
+        )
+        assert pricing._price_warning("gpt-4o") == (
+            "not a known Claude model, priced like sonnet-5-5 ($2/M input)"
+        )
+
+    def test_unpriced_models_skips_models_without_tokens(self):
+        zero = dict.fromkeys(measure_usage.TOKEN_KEYS, 0)
+        tokens = {
+            "claude-opus-5-5": {**zero, "input_tokens": 5},
+            "claude-sonnet-6": {**zero, "input_tokens": 5},
+            "claude-sonnet-6 (fast)": {**zero, "input_tokens": 5},
+            "unknown": zero,
+            "<synthetic>": zero,
+        }
+        assert pricing._unpriced_models(tokens) == ["claude-sonnet-6"]
+
+    def test_metrics_and_summary_warn(self, tmp_path):
+        path = tmp_path / "s.jsonl"
+        path.write_text(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-01T10:00:00Z",
+                    "message": {
+                        "id": "m1",
+                        "model": "claude-sonnet-6",
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "ok"}],
+                        "usage": {"input_tokens": 100, "output_tokens": 10},
+                    },
+                }
+            )
+            + "\n"
+        )
+        metrics = measure_usage.compute_metrics(str(path), start_ts=0)
+        assert metrics["unpriced_models"] == ["claude-sonnet-6"]
+        out = measure_usage.format_metrics(metrics)
+        assert "prices are guessed" in out
+        assert "claude-sonnet-6: no known price, priced like sonnet-5-5" in out
+
+        parsed = measure_usage.parse_transcript(str(path))
+        report = measure_usage.render_turns_report(parsed, [])
+        assert "claude-sonnet-6: no known price" in report
+        assert "sonn6?" in report
+
+    def test_known_models_have_no_warning(self, tmp_path):
+        metrics = {
+            "duration_s": 1,
+            "turn_count": 1,
+            "tokens_by_model": {
+                "claude-opus-5-5": {"input_tokens": 100, "output_tokens": 10}
+            },
+        }
+        assert "guessed" not in measure_usage.format_metrics(metrics)
+
+
+class TestModelCacheReadRate:
+    @pytest.mark.parametrize(
+        "model, rate",
+        [
+            ("claude-fable-5-2", 0.025),
+            ("claude-mythos-5-2", 0.025),
+            ("claude-fable-5-1", 0.025),
+            ("claude-mythos-5-1", 0.025),
+            ("claude-fable-5", 0.1),
+            ("claude-mythos-5", 0.1),
+            ("claude-opus-5-5", 0.05),
+            ("claude-opus-5", 0.1),
+            ("claude-opus-4-8", 0.1),
+            ("claude-sonnet-5-5", 0.05),
+            ("claude-sonnet-5", 0.1),
+            ("claude-sonnet-4-6", 0.1),
+            ("claude-haiku-5-5", 0.1),
+            ("claude-haiku-4-5-20251001", 0.1),
+            ("unknown", 0.05),
+        ],
+    )
+    def test_rate(self, model, rate):
+        assert measure_usage._model_cache_read_rate(model) == rate
 
 
 class TestBuildAgentTree:
@@ -949,11 +1330,12 @@ class TestComputeToolCosts:
             },
         ]
         costs = measure_usage.compute_tool_costs(invocations, total_turns=3)
-        # marginal: (10*5 + 100) * 1.0 = 150
-        assert costs["Read"]["marginal"] == 150
-        # accumulated: 100 * 0.1 * 1.0 * (3 - 1 - 1) = 10
-        assert costs["Read"]["accumulated"] == 10
-        assert costs["Read"]["total"] == 160
+        scale = 3 / 2  # Sonnet 4.6: $3 / $2
+        # marginal: (10*5 + 100) * scale = 225
+        assert costs["Read"]["marginal"] == pytest.approx(150 * scale)
+        # accumulated: 100 * 0.1 * scale * (3 - 1 - 1) = 15
+        assert costs["Read"]["accumulated"] == pytest.approx(10 * scale)
+        assert costs["Read"]["total"] == pytest.approx(160 * scale)
 
     def test_opus_scaling(self):
         invocations = [
@@ -966,8 +1348,8 @@ class TestComputeToolCosts:
             },
         ]
         costs = measure_usage.compute_tool_costs(invocations, total_turns=3)
-        scale = 5 / 3  # Opus 4.6: $5 / $3
-        # marginal: (10*5 + 100) * scale = 250
+        scale = 5 / 2  # Opus 4.6: $5 / $2
+        # marginal: (10*5 + 100) * scale = 375
         assert costs["Read"]["marginal"] == pytest.approx(150 * scale)
         # accumulated: 100 * 0.1 * scale * 1
         assert costs["Read"]["accumulated"] == pytest.approx(10 * scale)
@@ -1004,10 +1386,11 @@ class TestComputeToolCosts:
             },
         ]
         costs = measure_usage.compute_tool_costs(invocations, total_turns=5)
+        scale = 3 / 2  # Sonnet 4.6: $3 / $2
         # First: marginal=(25+100)=125, accum=100*0.1*4=40
         # Second: marginal=(25+200)=225, accum=200*0.1*1=20
-        assert costs["Read"]["marginal"] == 350
-        assert costs["Read"]["accumulated"] == 60
+        assert costs["Read"]["marginal"] == pytest.approx(350 * scale)
+        assert costs["Read"]["accumulated"] == pytest.approx(60 * scale)
 
     def test_merge_tool_costs(self):
         a = {"Read": {"marginal": 100, "accumulated": 50, "total": 150}}
@@ -1111,7 +1494,7 @@ class TestCostBreakdown:
             "ephemeral_5m_input_tokens": 40,
             "ephemeral_1h_input_tokens": 60,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         # 100*1 + 100*5 + 40*1.25 + 60*2.0 + 100*0.1 = 100+500+50+120+10 = 780
         assert cost["total"] == pytest.approx(780.0)
 
@@ -1122,10 +1505,28 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 100,
             "cache_read_input_tokens": 100,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         # Fallback: 100*1.25 for cache creation
         # 100*1 + 100*5 + 100*1.25 + 100*0.1 = 735
         assert cost["total"] == pytest.approx(735.0)
+
+    def test_cache_read_rate(self):
+        tokens = {"cache_read_input_tokens": 1000}
+        cost = measure_usage.cost_breakdown(tokens, cache_read_rate=0.025)
+        assert cost["costs"]["cache_read_input_tokens"] == pytest.approx(25.0)
+
+    def test_model_aware_uses_each_models_cache_read_rate(self):
+        tokens = {"cache_read_input_tokens": 1_000_000, "output_tokens": 1000}
+        mac = measure_usage.model_aware_cost_breakdown(
+            {"claude-fable-5-2": tokens, "claude-opus-4-8": tokens}
+        )
+        # Fable 5.2: $8 input, cache reads $0.20 (0.025x)
+        # Opus 4.8: $5 input, cache reads $0.50 (0.1x)
+        # In units of $2/MTok: (0.20 + 0.50) / 2 per token.
+        assert mac["categories"]["cache_read"] == pytest.approx(
+            1_000_000 * (0.20 + 0.50) / 2
+        )
+        assert mac["categories"]["output"] == pytest.approx(1000 * (40 + 25) / 2)
 
     def test_output_dominates(self):
         tokens = {
@@ -1134,7 +1535,7 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 0,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         pct_map = dict(cost["percentages"])
         assert pct_map["Output"] > 99
 
@@ -1145,13 +1546,13 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 100000,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         pct_map = dict(cost["percentages"])
         assert pct_map["Cache read"] > 90
 
     def test_zero_tokens(self):
         tokens = dict.fromkeys(measure_usage.TOKEN_KEYS, 0)
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         assert cost["total"] == 0
 
     def test_percentages_sorted_descending(self):
@@ -1161,7 +1562,7 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 50,
             "cache_read_input_tokens": 1000,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         pcts = [pct for _, pct in cost["percentages"]]
         assert pcts == sorted(pcts, reverse=True)
 
@@ -1172,7 +1573,7 @@ class TestCostBreakdown:
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 0,
         }
-        cost = measure_usage.cost_breakdown(tokens)
+        cost = measure_usage.cost_breakdown(tokens, 0.1)
         # Input is ~0.002%, should be filtered out
         labels = [label for label, _ in cost["percentages"]]
         assert "Input" not in labels
@@ -1412,8 +1813,18 @@ class TestFormatMetrics:
             )
         )
         assert "By model:" in text
-        assert "opus:" in text
-        assert "haiku:" in text
+        assert "opus-4-6:" in text
+        assert "haiku-4-5:" in text
+
+    def test_models_without_tokens(self):
+        # Two models that used no tokens: no per-model breakdown, no crash.
+        zero = dict.fromkeys(measure_usage.TOKEN_KEYS, 0)
+        text = measure_usage.format_metrics(
+            self._make_metrics(
+                tokens_by_model={"<synthetic>": zero, "claude-opus-5-5": zero}
+            )
+        )
+        assert "By model:" not in text
 
     def test_short_duration(self):
         text = measure_usage.format_metrics(
@@ -2682,9 +3093,10 @@ class TestNonturnRows:
         caused = compute_caused_by_turn(rows)
         # Turn 1 has 2 turns remaining in its epoch (turns 2, 3).
         # Without epoch awareness this would be 5 turns remaining.
-        assert caused[1] == 1000 * 0.1 * 1.0 * 2  # 200
+        # Sonnet 4.6: cache reads 0.1x of $3, in $2 units: 0.15 per token.
+        assert caused[1] == pytest.approx(1000 * 0.15 * 2)  # 300
         # Turn 4 has 2 turns remaining in its own epoch (turns 5, 6).
-        assert caused[4] == 1000 * 0.1 * 1.0 * 2  # 200
+        assert caused[4] == pytest.approx(1000 * 0.15 * 2)  # 300
         # Last turn in each epoch has 0 remaining.
         assert caused[3] == 0.0
         assert caused[6] == 0.0
@@ -2718,12 +3130,13 @@ class TestNonturnRows:
         # Without epoch awareness — accumulates over all 3 turns after
         # result (turns 2, 3, 4 would all read it, so acc_turns=3).
         costs_no_epoch = compute_tool_costs(invocations, total_turns=5)
-        assert costs_no_epoch["Read"]["accumulated"] == 1000 * 0.1 * 1.0 * 3
+        # Sonnet 4.6: cache reads 0.1x of $3, in $2 units: 0.15 per token.
+        assert costs_no_epoch["Read"]["accumulated"] == pytest.approx(1000 * 0.15 * 3)
 
         # With epoch awareness — only turns 2 and 3 remain in turn 1's
         # epoch; the boundary cuts off further reads.
         costs_epoch = compute_tool_costs(invocations, total_turns=5, rows=rows)
-        assert costs_epoch["Read"]["accumulated"] == 1000 * 0.1 * 1.0 * 2
+        assert costs_epoch["Read"]["accumulated"] == pytest.approx(1000 * 0.15 * 2)
 
     def test_unknown_type_still_renders(self, tmp_path):
         """Unknown types fall through to a generic builder so nothing is
@@ -3103,8 +3516,8 @@ class TestTurnSeq:
             "cache_r": 10000,
             "cache_w": 0,
         }
-        # 10000*0.1 + 100*1 + 0 + 20*5 = 1200
-        assert measure_usage.turn_seq(row) == pytest.approx(1200)
+        # (10000*0.1 + 100*1 + 0 + 20*5) * 3/2 = 1800 (Sonnet 4.6: $3 / $2)
+        assert measure_usage.turn_seq(row) == pytest.approx(1800)
 
     def test_opus_scaling(self):
         row = {
@@ -3114,8 +3527,68 @@ class TestTurnSeq:
             "cache_r": 0,
             "cache_w": 0,
         }
-        # 100 * 5/3 = 166.666...
-        assert measure_usage.turn_seq(row) == pytest.approx(100 * 5 / 3)
+        # 100 * 5/2 = 250 (Opus 4.6: $5 / $2)
+        assert measure_usage.turn_seq(row) == pytest.approx(100 * 5 / 2)
+
+    def test_opus_5_5_cache_read(self):
+        row = {
+            "model": "claude-opus-5-5",
+            "in_tokens": 0,
+            "out_tokens": 0,
+            "cache_r": 30000,
+            "cache_w": 0,
+        }
+        # Opus 5.5 cache reads cost $0.20/MTok: 30000 * 0.20 / 2 = 3000
+        assert measure_usage.turn_seq(row) == pytest.approx(3000)
+
+    def test_projected_reads_use_the_models_cache_read_rate(self):
+        # Fable 5.2 cache reads cost $0.20/MTok: 3000 * 0.20 / 2 * 2 = 600
+        assert measure_usage.metrics.projected_future_reads_seq(
+            3000, "claude-fable-5-2", 2
+        ) == pytest.approx(600)
+
+    def test_caused_is_read_at_each_later_turns_rates(self):
+        def turn(num, key, cache_w=0):
+            return {
+                "kind": "turn",
+                "turn_num": num,
+                "model": pricing._base_model(key),
+                "price_key": key,
+                "cache_w": cache_w,
+            }
+
+        rows = [
+            # A fast turn caches 1M tokens...
+            turn(1, "claude-opus-5-5 (fast)", cache_w=1_000_000),
+            # ...read by a standard Opus 5.5 turn ($0.20/MTok) and, after
+            # a model switch, a Sonnet 4.6 turn ($0.30/MTok).
+            turn(2, "claude-opus-5-5"),
+            turn(3, "claude-sonnet-4-6"),
+            {"kind": "system:compact_boundary"},
+            turn(4, "claude-opus-5-5 (fast)"),
+        ]
+        caused = measure_usage.metrics.compute_caused_by_turn(rows)
+        assert caused[1] == pytest.approx(1_000_000 * (0.20 + 0.30) / 2)
+        assert caused[2] == caused[3] == caused[4] == 0
+
+    def test_tool_result_carry_is_read_at_each_later_turns_rates(self):
+        rows = [
+            {"kind": "turn", "turn_num": 1, "price_key": "claude-opus-5-5 (fast)"},
+            {"kind": "turn", "turn_num": 2, "price_key": "claude-opus-5-5"},
+            {"kind": "turn", "turn_num": 3, "price_key": "claude-opus-5-5"},
+        ]
+        inv = {
+            "name": "Read",
+            "model": "claude-opus-5-5",
+            "price_key": "claude-opus-5-5 (fast)",
+            "output_est": 0,
+            "input_est": 10_000,
+            "result_turn": 1,
+        }
+        costs = measure_usage.compute_tool_costs([inv], 3, rows=rows)
+        # Turns 2 and 3 each read 10K tokens at $0.20/MTok, not fast mode's
+        # $0.40.
+        assert costs["Read"]["accumulated"] == pytest.approx(2 * 10_000 * 0.20 / 2)
 
 
 # ---------------------------------------------------------------------------

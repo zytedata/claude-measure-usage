@@ -41,22 +41,6 @@ def short_datetime(ts: float | None) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
-def tiny_model(model: str) -> str:
-    """Collapse a fully-qualified model name to a short family tag.
-
-    ``claude-opus-4-6`` → ``"opus"``; ``claude-sonnet-4-5-20250514``
-    → ``"sonnet"``; unknown → ``""``. Used by the session screen's
-    Model column where the family matters more than the exact
-    version.
-    """
-    if not model:
-        return ""
-    for family in ("fable", "opus", "sonnet", "haiku"):
-        if family in model:
-            return family
-    return model
-
-
 def rel_time(mtime: float, now: float | None = None) -> str:
     """Render a timestamp as a short "time ago" string.
 

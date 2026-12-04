@@ -227,7 +227,9 @@ class OutputEstimator:
             delta = est - row["out_tokens"]
             if delta <= 0:
                 continue
-            bucket = tokens_by_model.get(model)
+            # Calibration is per model; the usage bucket is the turn's
+            # price key (the model, or the model at other rates).
+            bucket = tokens_by_model.get(row.get("price_key", model))
             if bucket is not None:
                 bucket["output_tokens"] += delta
             row["out_tokens"] = est

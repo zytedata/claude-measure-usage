@@ -26,6 +26,7 @@ from ..parse import (
     find_subagent_transcripts,
     parse_transcript,
 )
+from ..pricing import _dominant_model, _unpriced_models
 
 
 def default_projects_root() -> Path:
@@ -130,6 +131,9 @@ class SessionEntry:
     peak_context_tokens: int
     dominant_model: str
     first_user_message: str | None
+    # Models in the session, subagents included, whose prices are
+    # guessed, so ``total_seq_tokens`` may be wrong.
+    unpriced_models: tuple[str, ...] = ()
 
 
 def list_session_paths(project_dir: Path) -> list[Path]:
@@ -183,9 +187,8 @@ def load_session(path: Path) -> SessionEntry:
     # and summary overlay do; the dominant model is the main
     # transcript's.
     tree = build_agent_tree(str(path), parsed, find_subagent_transcripts(str(path), 0))
-    total_seq = model_aware_cost_breakdown(session_tokens_by_model(parsed, tree))[
-        "total"
-    ]
+    session_tokens = session_tokens_by_model(parsed, tree)
+    total_seq = model_aware_cost_breakdown(session_tokens)["total"]
     dominant = _dominant_model(tokens_by_model) if tokens_by_model else ""
     return SessionEntry(
         transcript_path=path,
@@ -196,6 +199,7 @@ def load_session(path: Path) -> SessionEntry:
         peak_context_tokens=parsed.get("peak_context_tokens", 0),
         dominant_model=dominant,
         first_user_message=_pick_summary(parsed.get("rows") or []),
+        unpriced_models=tuple(_unpriced_models(session_tokens)),
     )
 
 
@@ -259,26 +263,6 @@ def _strip_prefix(text: str, prefix: str) -> str:
     if text.startswith(prefix):
         return text[len(prefix) :]
     return text
-
-
-def _dominant_model(tokens_by_model: dict) -> str:
-    """Pick the model that accounts for the most raw tokens.
-
-    Uses total raw tokens (in + out + cache_r + cache_w) as the
-    ranking key rather than Sonnet-equivalent, because this column
-    is informational — we want "the model you used most", not "the
-    model that cost the most". A session that used Haiku for
-    thousands of turns and Opus for one shouldn't be labeled as
-    "opus".
-    """
-    best_model = ""
-    best_total = -1
-    for model, counts in tokens_by_model.items():
-        total = sum(counts.get(k, 0) for k in counts)
-        if total > best_total:
-            best_model = model
-            best_total = total
-    return best_model
 
 
 def project_for_cwd(

@@ -10,36 +10,20 @@ from .parse import (
     flatten_tree,
 )
 
-# Model input price relative to Sonnet ($3/M input tokens).
-# Within-model ratios (output=5x, cache_read=0.1x, etc.) are consistent
-# across models; only the base input price differs.
-# Checked in order — more specific patterns first.
-_MODEL_SCALES = [
-    # Fable tier ($10/MTok input)
-    ("fable", 10 / 3),  # claude-fable-5
-    ("mythos", 10 / 3),  # claude-mythos-5 — same model/pricing as Fable
-    # Legacy Opus ($15/MTok input)
-    ("opus-4-1", 5.0),  # claude-opus-4-1-20250414
-    ("3-opus", 5.0),  # claude-3-opus-20240229
-    # Current / future Opus ($5/MTok input)
-    ("opus", 5 / 3),
-    # Sonnet — all versions ($3/MTok input)
-    ("sonnet", 1.0),
-    # Legacy Haiku ($0.80/MTok input)
-    ("3-5-haiku", 0.267),  # claude-3-5-haiku-20241022
-    ("3-haiku", 0.267),  # claude-3-haiku-20240307
-    # Current / future Haiku ($1/MTok input)
-    ("haiku", 1 / 3),
-]
+from .pricing import (
+    _model_cache_read_rate,
+    _model_cost_scale,
+    _unpriced_models,
+)
 
 
-def _model_cost_scale(model_name):
-    """Cost scale relative to Sonnet input price."""
-    name = model_name.lower()
-    for pattern, scale in _MODEL_SCALES:
-        if pattern in name:
-            return scale
-    return 1.0
+def _row_price_key(row):
+    """The price key of a turn row or tool invocation.
+
+    Rows built by the parser carry ``price_key``; hand-built rows fall
+    back to their model.
+    """
+    return row.get("price_key") or row.get("model", "unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -55,12 +39,13 @@ COST_LABELS = {
 }
 
 
-def cost_breakdown(tokens):
+def cost_breakdown(tokens, cache_read_rate):
     """Compute cost in input-equivalent tokens with percentage breakdown.
 
-    Ratios (consistent across Claude models):
-        cache read = 0.1x, input = 1x,
-        cache write 5m = 1.25x, cache write 1h = 2.0x,
+    Ratios (the same on every Claude model except for cache reads):
+        cache read = ``cache_read_rate``, the ``_model_cache_read_rate``
+        of the tokens' model (0.1x on most models),
+        input = 1x, cache write 5m = 1.25x, cache write 1h = 2.0x,
         output = 5x
 
     Uses per-tier cache costs when available, falls back to 1.25x
@@ -80,7 +65,8 @@ def cost_breakdown(tokens):
             cache_cost_5m = cache_total * 1.25
 
     costs = {
-        "cache_read_input_tokens": tokens.get("cache_read_input_tokens", 0) * 0.1,
+        "cache_read_input_tokens": tokens.get("cache_read_input_tokens", 0)
+        * cache_read_rate,
         "input_tokens": tokens.get("input_tokens", 0) * 1.0,
         "cache_5m": cache_cost_5m,
         "cache_1h": cache_cost_1h,
@@ -109,7 +95,7 @@ def model_aware_cost_breakdown(tokens_by_model):
     }
     for model, tokens in tokens_by_model.items():
         scale = _model_cost_scale(model)
-        mc = cost_breakdown(tokens)
+        mc = cost_breakdown(tokens, _model_cache_read_rate(model))
         categories["cache_read"] += mc["costs"]["cache_read_input_tokens"] * scale
         categories["cache_write_5m"] += mc["costs"]["cache_5m"] * scale
         categories["cache_write_1h"] += mc["costs"]["cache_1h"] * scale
@@ -142,9 +128,9 @@ def session_tokens_by_model(parsed, tree):
 def turn_seq(row):
     """Sonnet-equivalent token count for one per-turn row.
 
-    Uses the same multipliers as cost_breakdown() (cache_r×0.1, in×1,
-    cache_w×1.25, out×5) scaled by the model's input-price ratio. Per-turn
-    rows don't carry cache-tier splits, so cache_w is treated as 5m.
+    Uses the same multipliers as cost_breakdown() (cache_r × the model's
+    cache-read rate, in×1, cache_w×1.25 or ×2.0 by cache tier, out×5)
+    scaled by the model's input-price ratio.
 
     Decomposition: ``turn_seq = turn_own_seq(row) + turn_inherit_seq(row)``
     (excluding subagent rollup, which is added separately by the
@@ -170,7 +156,7 @@ def turn_own_seq(row):
     isn't available so callers that hand-build rows without tier
     splits still get a sensible number.
     """
-    scale = _model_cost_scale(row.get("model", "unknown"))
+    scale = _model_cost_scale(_row_price_key(row))
     cache_w_5m = row.get("cache_w_5m", 0)
     cache_w_1h = row.get("cache_w_1h", 0)
     if cache_w_5m or cache_w_1h:
@@ -188,72 +174,74 @@ def turn_inherit_seq(row):
     changing *earlier* turns that put bloat into the cache — the
     current turn is mostly a passive reader.
     """
-    scale = _model_cost_scale(row.get("model", "unknown"))
-    return row.get("cache_r", 0) * 0.1 * scale
+    return row.get("cache_r", 0) * _cache_read_seq(_row_price_key(row))
+
+
+def _cache_read_seq(key):
+    """Sonnet-equivalent cost of reading one cached token at a price key's rates."""
+    return _model_cache_read_rate(key) * _model_cost_scale(key)
 
 
 def projected_future_reads_seq(write_tokens, model, turns_remaining):
     """Flat projection of future cache_read cost caused by a write.
 
-    Models the assumption that every one of ``turns_remaining`` subsequent
-    turns will re-read ``write_tokens`` tokens at the cache-read rate
-    (``0.1x``) scaled by the writer's model.
-
-    Used by both ``turn_caused_seq`` (per-turn cache_w attribution) and
-    ``compute_tool_costs`` (per-tool-invocation result attribution)
-    to keep a single formula for downstream cost projection. ``turns_remaining``
-    should respect compaction epoch boundaries when the caller has that
-    information — tools that fired before a compaction don't get billed
-    for turns after it, since the summary replaced their content.
+    Assumes each of ``turns_remaining`` subsequent turns re-reads
+    ``write_tokens`` tokens at the rates of ``model`` (a model ID or
+    price key). ``compute_tool_costs`` falls back to it when it isn't
+    given the rows that say which turns follow and at what rates.
     """
     if turns_remaining <= 0 or not write_tokens:
         return 0.0
-    scale = _model_cost_scale(model)
-    return write_tokens * 0.1 * scale * turns_remaining
+    return write_tokens * _cache_read_seq(model) * turns_remaining
 
 
-def turn_caused_seq(row, turns_remaining_in_epoch):
-    """Projected downstream cost caused by this turn's cache_w.
+def _turn_epochs(rows):
+    """Turn rows grouped by compaction epoch.
 
-    Each subsequent turn in the same compaction epoch is assumed to
-    pay ``cache_w × 0.1 × model_scale`` to read this turn's
-    contribution. Compaction boundaries end the epoch: turns after
-    the next boundary do not inherit this turn's cache_w (the
-    summary replaced it).
+    ``system:compact_boundary`` rows end an epoch: turns after one
+    don't re-read what earlier turns cached, since the summary
+    replaced it.
     """
-    return projected_future_reads_seq(
-        row.get("cache_w", 0),
-        row.get("model", "unknown"),
-        turns_remaining_in_epoch,
-    )
+    epochs = [[]]
+    for r in rows:
+        if r.get("kind") == "system:compact_boundary":
+            epochs.append([])
+        elif r.get("kind") == "turn":
+            epochs[-1].append(r)
+    return epochs
+
+
+def _later_reads_seq(rows):
+    """{turn_num: cost for the later turns of its epoch to read one token}.
+
+    Each later turn in the same compaction epoch is assumed to re-read
+    what this turn cached, at that later turn's own rates (its model,
+    fast mode and so on).
+    """
+    later = {}
+    for epoch in _turn_epochs(rows):
+        acc = 0.0
+        for turn in reversed(epoch):
+            later[turn["turn_num"]] = acc
+            acc += _cache_read_seq(_row_price_key(turn))
+    return later
 
 
 def compute_caused_by_turn(rows):
     """Return {turn_num: caused_seq} for all turn rows in ``rows``.
 
-    Walks the row list in order, counting how many turns follow each
-    one within the same compaction epoch (bounded by
-    ``system:compact_boundary`` rows). Then applies ``turn_caused_seq``
-    per turn. ``rows`` may be the ``parse_transcript`` output's row
-    stream — non-turn rows are skipped for counting but do bound the
-    epoch when their kind is ``system:compact_boundary``.
+    A turn's caused cost is its ``cache_w`` re-read by every later
+    turn in the same compaction epoch, each at its own cache-read
+    rate. ``rows`` may be the ``parse_transcript`` output's row
+    stream — non-turn rows are skipped but do bound the epoch when
+    their kind is ``system:compact_boundary``.
     """
-    # Split row stream into epochs at compact_boundary markers.
-    epochs = [[]]
-    for r in rows:
-        if r.get("kind") == "system:compact_boundary":
-            epochs.append([])
-            continue
-        if r.get("kind") == "turn":
-            epochs[-1].append(r)
-
-    caused = {}
-    for epoch in epochs:
-        n = len(epoch)
-        for i, turn in enumerate(epoch):
-            turns_remaining = n - i - 1
-            caused[turn["turn_num"]] = turn_caused_seq(turn, turns_remaining)
-    return caused
+    later = _later_reads_seq(rows)
+    return {
+        r["turn_num"]: r.get("cache_w", 0) * later[r["turn_num"]]
+        for r in rows
+        if r.get("kind") == "turn"
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -269,32 +257,34 @@ def compute_tool_costs(tool_invocations, total_turns, rows=None):
     tool_use arguments text-length estimate, input tokens from the
     tool_result content estimate.
 
-    Accumulated: projected future cache-read cost using
-    ``projected_future_reads_seq``. When ``rows`` is supplied, the
-    turn count for each invocation's epoch is bounded by
-    ``system:compact_boundary`` markers — tools that fired before a
-    compaction don't get billed for turns after it, since the summary
-    replaced their content. Without ``rows``, falls back to
-    ``total_turns`` as a single epoch.
+    Accumulated: projected future cache-read cost of the tool result.
+    When ``rows`` is supplied, every later turn in the result's
+    compaction epoch re-reads it at that turn's own rates — tools that
+    fired before a compaction don't get billed for turns after it,
+    since the summary replaced their content. Without ``rows``, falls
+    back to ``total_turns`` as a single epoch read at the calling
+    turn's rates (``projected_future_reads_seq``).
     """
-    turn_nums_per_epoch = _epoch_turn_nums(rows) if rows else None
+    later = _later_reads_seq(rows) if rows else {}
 
     costs = {}
     for inv in tool_invocations:
         name = inv["name"]
-        scale = _model_cost_scale(inv["model"])
+        key = _row_price_key(inv)
+        scale = _model_cost_scale(key)
         marginal = (inv["output_est"] * 5 + inv["input_est"]) * scale
 
         rt = inv.get("result_turn")
-        if rt is not None:
-            acc_turns = _tool_turns_remaining(rt, total_turns, turn_nums_per_epoch)
+        if rt is None:
+            accumulated = 0
+        elif rt in later:
+            accumulated = inv["input_est"] * later[rt]
+        else:
             accumulated = projected_future_reads_seq(
                 inv["input_est"],
-                inv["model"],
-                acc_turns,
+                key,
+                max(0, total_turns - rt - 1),
             )
-        else:
-            accumulated = 0
 
         if name not in costs:
             costs[name] = {"marginal": 0.0, "accumulated": 0.0}
@@ -305,34 +295,6 @@ def compute_tool_costs(tool_invocations, total_turns, rows=None):
         costs[name]["total"] = costs[name]["marginal"] + costs[name]["accumulated"]
 
     return costs
-
-
-def _epoch_turn_nums(rows):
-    """Return a list of sets, one per compaction epoch, each
-    containing the ``turn_num`` values of turns in that epoch."""
-    epochs = [set()]
-    for r in rows:
-        if r.get("kind") == "system:compact_boundary":
-            epochs.append(set())
-            continue
-        if r.get("kind") == "turn":
-            epochs[-1].add(r["turn_num"])
-    return epochs
-
-
-def _tool_turns_remaining(result_turn, total_turns, turn_nums_per_epoch):
-    """How many future turns will re-read this tool's result.
-
-    When epoch data is available, counts only turns in the same
-    compaction epoch as ``result_turn`` that are strictly after it.
-    Otherwise treats the whole session as a single epoch.
-    """
-    if turn_nums_per_epoch is None:
-        return max(0, total_turns - result_turn - 1)
-    for epoch in turn_nums_per_epoch:
-        if result_turn in epoch:
-            return sum(1 for tn in epoch if tn > result_turn)
-    return max(0, total_turns - result_turn - 1)
 
 
 def merge_tool_costs(a, b):
@@ -474,6 +436,9 @@ def compute_metrics_from_parsed(parsed, tree, start_ts, now=None):
         "server_tool_use": merged_server_tool_use,
         "subagent_count": len(all_subagents),
         "output_estimated": merged_output_estimated,
+        # Models whose prices are guessed (unknown, or a version newer
+        # than the price table), so the costs above may be wrong.
+        "unpriced_models": _unpriced_models(all_tokens_by_model),
         "tree": tree,
         "main": {
             "tokens_by_model": main["tokens_by_model"],

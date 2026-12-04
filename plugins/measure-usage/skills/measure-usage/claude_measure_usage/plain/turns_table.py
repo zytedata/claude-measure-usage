@@ -14,13 +14,14 @@ spawned by the turn — so a row whose ``what`` reads ``[Agent] …``
 shows its own cost plus everything the subagent did.
 """
 
-from .display import _fmt_k, _tiny_model
+from .display import _fmt_k
 from ..metrics import (
     compute_caused_by_turn,
     model_aware_cost_breakdown,
     turn_inherit_seq,
     turn_own_seq,
 )
+from ..pricing import _model_tag, _price_warning, _unpriced_models
 from ..turns_label import short_agent_id, turn_label
 
 
@@ -31,8 +32,9 @@ from ..turns_label import short_agent_id, turn_label
 # Middle block — timing and context size:
 #   time, ctx
 # Separator (a literal │ column) visually marks the boundary.
-# Right block — raw per-turn tokens by category plus the model family,
-# which together explain HOW the Seq total was derived:
+# Right block — raw per-turn tokens by category plus the model (with its
+# version and any other rates, such as fast mode), which together explain
+# HOW the Seq total was derived:
 #   model, in, out, cache_r, cache_w
 _COLUMNS = [
     ("#", "#", "r"),
@@ -65,7 +67,7 @@ def render_turns_report(main_parsed, tree):
     Returns:
         A multi-line string ready to print.
     """
-    lines = [_legend(), ""]
+    lines = [_legend(), *_price_warning_lines(main_parsed, tree), ""]
     lines.extend(_render_main_section(main_parsed, tree))
 
     for node in _walk_tree(tree):
@@ -306,7 +308,7 @@ def _format_turn_row(
         "#": str(t["turn_num"]),
         "when": _fmt_trel(t["ts"] - t0) if t.get("ts") is not None else "",
         "took": _fmt_time(t, prev_turn),
-        "model": _tiny_model(t.get("model", "")),
+        "model": _model_tag(t.get("price_key") or t.get("model", "")),
         "in": _fmt_raw(t["in_tokens"]),
         "out": ("≈" if t.get("out_estimated") else "") + _fmt_raw(t["out_tokens"]),
         "cache_r": _fmt_raw(t["cache_r"], dash_zero=True),
@@ -377,6 +379,19 @@ def _append_child_ids(label, children):
 # ---------------------------------------------------------------------------
 # Tree helpers
 # ---------------------------------------------------------------------------
+
+
+def _price_warning_lines(main_parsed, tree):
+    """Name the models whose prices are guessed, since their costs may be wrong."""
+    models = set(_unpriced_models(main_parsed.get("tokens_by_model", {})))
+    for node in _walk_tree(tree):
+        models.update(_unpriced_models(node.get("tokens_by_model", {})))
+    if not models:
+        return []
+    return [
+        "Warning: prices are guessed for the models marked ?, so costs may be wrong:",
+        *(f"  {model}: {_price_warning(model)}" for model in sorted(models)),
+    ]
 
 
 def _walk_tree(nodes):
