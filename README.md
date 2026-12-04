@@ -94,7 +94,8 @@ session count and last activity. The cursor starts on the project matching
 your current working directory.
 
 **Sessions** — every transcript in the selected project: start time, turn
-count, token usage, peak context, model, and a first-user-message summary.
+count, token usage (subagents included), peak context, model, and a
+first-user-message summary.
 Transcripts parse in a background worker with a progress bar, so big
 projects stay responsive while loading.
 
@@ -177,9 +178,17 @@ show each subagent's individual contribution for visual accounting, but
 that amount is already counted in the parent; the totals row sums turn
 rows only, so the table total reconciles with the session total.
 
-Parent-child links are inferred from the transcripts: an Agent or Skill
-tool call followed within a small time window by a new subagent
-transcript starting is linked as parent and child.
+The line above the table shows the session's total cost, subagents
+included, with the part they add in parentheses: the same total as the
+summary overlay (`i`) and the session list.
+
+Parent-child links come from the transcripts. An Agent or Skill call's
+result names the agent it started, and a Workflow call's result names
+the run whose agents it spawned. Older transcripts without these links
+fall back to timing: an Agent or Skill call followed within a small
+time window by a new subagent transcript starting is linked as parent
+and child. A subagent matched to no call gets no row in the table, but
+it still counts in the session totals.
 
 ### Tool cost estimates
 

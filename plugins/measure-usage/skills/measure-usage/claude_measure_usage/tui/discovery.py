@@ -19,8 +19,13 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..metrics import model_aware_cost_breakdown
-from ..parse import _iter_transcript, parse_transcript
+from ..metrics import model_aware_cost_breakdown, session_tokens_by_model
+from ..parse import (
+    _iter_transcript,
+    build_agent_tree,
+    find_subagent_transcripts,
+    parse_transcript,
+)
 
 
 def default_projects_root() -> Path:
@@ -174,12 +179,14 @@ def sort_sessions(entries: list[SessionEntry]) -> None:
 def load_session(path: Path) -> SessionEntry:
     parsed = parse_transcript(str(path))
     tokens_by_model = parsed.get("tokens_by_model") or {}
-    if tokens_by_model:
-        total_seq = model_aware_cost_breakdown(tokens_by_model)["total"]
-        dominant = _dominant_model(tokens_by_model)
-    else:
-        total_seq = 0.0
-        dominant = ""
+    # The total counts the subagents, as the session's detail screen
+    # and summary overlay do; the dominant model is the main
+    # transcript's.
+    tree = build_agent_tree(str(path), parsed, find_subagent_transcripts(str(path), 0))
+    total_seq = model_aware_cost_breakdown(session_tokens_by_model(parsed, tree))[
+        "total"
+    ]
+    dominant = _dominant_model(tokens_by_model) if tokens_by_model else ""
     return SessionEntry(
         transcript_path=path,
         session_id=path.stem,

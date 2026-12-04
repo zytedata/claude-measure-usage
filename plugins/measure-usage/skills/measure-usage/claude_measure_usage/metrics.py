@@ -120,6 +120,20 @@ def model_aware_cost_breakdown(tokens_by_model):
     return {"total": total, "categories": categories}
 
 
+def session_tokens_by_model(parsed, tree):
+    """Merge a transcript's tokens_by_model with every agent in its tree.
+
+    ``parsed`` is a ``parse_transcript`` result or a tree node, and
+    ``tree`` its children as ``build_agent_tree`` returns them. This
+    is the scope of every session-level total: the summary overlay,
+    the detail screen header and the session list all count it.
+    """
+    merged = dict(parsed.get("tokens_by_model") or {})
+    for node in flatten_tree(tree):
+        merged = merge_tokens_by_model(merged, node["tokens_by_model"])
+    return merged
+
+
 # ---------------------------------------------------------------------------
 # Per-turn Seq
 # ---------------------------------------------------------------------------
@@ -401,7 +415,7 @@ def compute_metrics_from_parsed(parsed, tree, start_ts, now=None):
     all_subagents = flatten_tree(tree)
 
     # Merge totals across main + all subagents
-    all_tokens_by_model = dict(main["tokens_by_model"])
+    all_tokens_by_model = session_tokens_by_model(main, tree)
     all_tool_costs = compute_tool_costs(
         main["tool_invocations"],
         main["turn_count"],
@@ -421,9 +435,6 @@ def compute_metrics_from_parsed(parsed, tree, start_ts, now=None):
         merged_output_estimated[key] += (main.get("output_estimated") or {}).get(key, 0)
 
     for sub in all_subagents:
-        all_tokens_by_model = merge_tokens_by_model(
-            all_tokens_by_model, sub["tokens_by_model"]
-        )
         sub_tool_costs = compute_tool_costs(
             sub["tool_invocations"],
             sub["turn_count"],
