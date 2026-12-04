@@ -29,24 +29,73 @@ SUBAGENT_MATCH_TOLERANCE_S = 0.1  # 100ms
 # tool_use input key that carries the human-readable description.
 _AGENT_CALL_DESC_KEYS = {"Agent": "description", "Skill": "skill", "Workflow": "name"}
 
-# Non-turn entry types dropped from the per-turn timeline.
-# All pure client-side bookkeeping with no UX or debugging value:
-#   - file-history-snapshot: /undo feature state
+# Non-turn entry types hidden from the per-turn timeline: Claude Code's
+# own bookkeeping. Their rows are flagged ``hidden``, so they are in
+# ``all_rows`` but not in ``rows``.
+#   - file-history-snapshot, file-history-delta: /undo feature state
 #   - queue-operation: input queue enqueue/dequeue (user pastes,
 #     task notifications) — noisy and opaque
-_NONTURN_SKIP_TYPES = frozenset(
+#   - api-request, api-request-blob, api-request-shape: the client's
+#     record of each API request. An answered request is the turn row
+#     whose entry carries its ``requestRef``; one with no response is
+#     counted in ``unanswered_requests``.
+#   - atis-latch, isolation-latch: internal client flags
+#   - session-owner: account and organization ids
+#   - tools-used: tool names the turn row already shows
+#   - cost-state: the client's running cost totals, read into
+#     ``claude_code_cost``
+#   - last-prompt: a copy of the latest prompt, already a user row
+# Types not listed here, including ones Claude Code adds later, stay
+# visible.
+_HIDDEN_TYPES = frozenset(
     {
         "file-history-snapshot",
+        "file-history-delta",
         "queue-operation",
+        "api-request",
+        "api-request-blob",
+        "api-request-shape",
+        "atis-latch",
+        "isolation-latch",
+        "session-owner",
+        "tools-used",
+        "cost-state",
+        "last-prompt",
     }
 )
 
-# (type, subtype) pairs dropped from the per-turn timeline:
+# Attachment types hidden from the per-turn timeline: client-side
+# records that are not sent to the model.
+#   - deferred_tools_record: the deferred tools' bookkeeping copy
+#   - batching_reminder_sent: a note that a reminder went out
+#   - credential_org: the organization id the session runs under
+_HIDDEN_ATTACHMENTS = frozenset(
+    {
+        "deferred_tools_record",
+        "batching_reminder_sent",
+        "credential_org",
+    }
+)
+
+# Entry types Claude Code writes again on every turn with the current
+# value. A row is hidden when the value is the same as the previous
+# one of the same type, so the timeline shows the initial state and
+# each change.
+_NONTURN_STATE_FIELDS = {
+    "mode": ("mode",),
+    "permission-mode": ("permissionMode",),
+    "ai-title": ("aiTitle",),
+    "custom-title": ("customTitle",),
+    "agent-name": ("agentName",),
+    "pr-link": ("prRepository", "prNumber"),
+}
+
+# (type, subtype) pairs hidden from the per-turn timeline:
 #   - system/turn_duration: per-turn wallclock marker, redundant
 #     with the t+ column.
 #   - system/local_command: shell escape (`!cmd`) output, mirrors
-#     the user-side <local-command-*> shims that are also dropped.
-_NONTURN_SKIP_SUBTYPES = frozenset(
+#     the user-side <local-command-*> shims that are dropped.
+_HIDDEN_SUBTYPES = frozenset(
     {
         ("system", "turn_duration"),
         ("system", "local_command"),
@@ -206,7 +255,9 @@ def parse_transcript(transcript_path, start_ts=None):
 
     Returns a dict with:
         tokens_by_model, peak_context_tokens, turn_count, tool_uses,
-        user_message_count, server_tool_use, tool_invocations, agent_calls
+        user_message_count, server_tool_use, tool_invocations, agent_calls,
+        rows (the timeline: turn and non-turn rows), all_rows (the same
+        with the hidden rows), unanswered_requests, claude_code_cost
     """
     parser = _TranscriptParser(start_ts)
     for entry in _iter_transcript(transcript_path):
@@ -243,7 +294,20 @@ class _TranscriptParser:
         self.tool_invocations = []
         self.agent_calls = []
         self.turns = []
-        self.rows = []
+        # Turn and non-turn rows in transcript order, hidden ones
+        # included; ``rows`` in the result leaves the hidden ones out.
+        self.all_rows = []
+        # Last value seen per _NONTURN_STATE_FIELDS type.
+        self._nonturn_state = {}
+        # api-request rows by request id, and the ids an assistant
+        # entry answered (its ``requestRef``).
+        self._request_rows = {}
+        self._answered_requests = set()
+        # Claude Code's cost-state records: startTime → (totalCostUSD,
+        # main turns so far, hasUnknownModelCost). Each record totals
+        # one run of Claude Code since its startTime, so a session
+        # resumed in a new run has one entry per run.
+        self._cost_states = {}
         self._tool_use_id_to_invoc = {}
         self._cur_turn = None
         self._cur_msg_id = None
@@ -294,8 +358,11 @@ class _TranscriptParser:
             "tool_invocations": self.tool_invocations,
             "agent_calls": self.agent_calls,
             "turns": self.turns,
-            "rows": self.rows,
+            "rows": [r for r in self.all_rows if not r.get("hidden")],
+            "all_rows": self.all_rows,
             "agent_id_to_tool_use": self.agent_id_to_tool_use,
+            "unanswered_requests": len(self._unanswered_request_ids()),
+            "claude_code_cost": self._claude_code_cost(),
         }
 
     def process_entry(self, entry):
@@ -316,6 +383,10 @@ class _TranscriptParser:
 
         usage = msg.get("usage")
         is_assistant = entry.get("type") == "assistant"
+        if is_assistant and entry.get("requestRef"):
+            self._answered_requests.add(entry["requestRef"])
+        elif entry.get("type") == "cost-state":
+            self._record_cost_state(entry)
         if usage:
             # Multiple JSONL entries can share a message id — one per
             # content block of a single logical turn, potentially with
@@ -357,7 +428,7 @@ class _TranscriptParser:
                 self._accumulate_usage(usage)
                 self._cur_turn = self._start_turn_row(usage)
                 self.turns.append(self._cur_turn)
-                self.rows.append(self._cur_turn)
+                self.all_rows.append(self._cur_turn)
                 self._cur_turn_model = self.model
                 self._cur_counted = self._snapshot_counted(usage)
                 self._cur_msg_id = msg_id
@@ -495,15 +566,13 @@ class _TranscriptParser:
     def _append_nonturn_row(self, entry, msg):
         """Append a non-turn timeline row for a transcript entry.
 
-        Pure bookkeeping entries with no UX or debugging value are
-        dropped here (not in the renderer) so downstream consumers
-        of ``rows`` don't have to re-filter.
+        Claude Code's own bookkeeping, and state it writes again
+        unchanged, get a row flagged ``hidden`` (see ``_is_hidden``):
+        ``all_rows`` keeps it for the TUI's hidden-rows view, and
+        ``rows`` leaves it out, so its consumers don't have to
+        re-filter.
         """
-        etype = entry.get("type")
-        if etype in _NONTURN_SKIP_TYPES:
-            return
-        if (etype, entry.get("subtype")) in _NONTURN_SKIP_SUBTYPES:
-            return
+        hidden = self._is_hidden(entry)
         # Drop user entries whose content is entirely tool_result blocks.
         # The only useful datapoint — when the last tool finished — is
         # latched onto the spawning turn's ``last_tool_result_ts`` via
@@ -533,7 +602,78 @@ class _TranscriptParser:
         # detect epoch boundaries when attributing cache_w caused cost.
         if kind == "system:compact_boundary":
             row["compact_meta"] = entry.get("compactMetadata") or {}
-        self.rows.append(row)
+        if hidden:
+            row["hidden"] = True
+        if kind == "api-request" and entry.get("id"):
+            self._request_rows[entry["id"]] = row
+        self.all_rows.append(row)
+
+    def _is_hidden(self, entry):
+        """True if the entry's row is hidden from the timeline.
+
+        Hidden: the types, subtypes and attachment types listed in
+        ``_HIDDEN_TYPES``, ``_HIDDEN_SUBTYPES`` and
+        ``_HIDDEN_ATTACHMENTS``, and a ``_NONTURN_STATE_FIELDS`` entry
+        whose value is the same as the previous one of its type.
+        """
+        etype = entry.get("type")
+        if etype in _HIDDEN_TYPES:
+            return True
+        if (etype, entry.get("subtype")) in _HIDDEN_SUBTYPES:
+            return True
+        if etype == "attachment":
+            att_type = (entry.get("attachment") or {}).get("type")
+            if att_type in _HIDDEN_ATTACHMENTS:
+                return True
+        state_fields = _NONTURN_STATE_FIELDS.get(etype)
+        if state_fields:
+            value = tuple(entry.get(f) for f in state_fields)
+            if self._nonturn_state.get(etype) == value:
+                return True
+            self._nonturn_state[etype] = value
+        return False
+
+    def _record_cost_state(self, entry):
+        """Keep a cost-state record's total, by the run it totals.
+
+        A later record of the same run (same ``startTime``) replaces
+        an earlier one. Skipped when parsing from ``start_ts``: the
+        records total whole runs, which may have started before it.
+        """
+        if self.start_ts:
+            return
+        usd = entry.get("totalCostUSD")
+        if not isinstance(usd, (int, float)):
+            return
+        self._cost_states[entry.get("startTime")] = (
+            usd,
+            self.turn_count,
+            bool(entry.get("hasUnknownModelCost")),
+        )
+
+    def _claude_code_cost(self):
+        """Claude Code's own dollar total for the session, or None.
+
+        Sums the last cost-state record of each run. ``through_turn``
+        is the number of turns of this transcript before the last
+        record: Claude Code writes one when a run ends, so turns
+        after it (a run still going, or one that ended without a
+        record) aren't in ``usd``. ``unpriced`` is set when Claude
+        Code had no price for some model, so ``usd`` leaves its
+        tokens out.
+        """
+        if not self._cost_states:
+            return None
+        records = self._cost_states.values()
+        return {
+            "usd": sum(usd for usd, _, _ in records),
+            "through_turn": max(turns for _, turns, _ in records),
+            "unpriced": any(unknown for _, _, unknown in records),
+        }
+
+    def _unanswered_request_ids(self):
+        """Ids of the api-request records no assistant entry answered."""
+        return [rid for rid in self._request_rows if rid not in self._answered_requests]
 
     @staticmethod
     def _is_tool_result_only_user_entry(entry, msg):
@@ -692,6 +832,8 @@ class _TranscriptParser:
         self._finalized = True
         self._close_turn()
         self.output_estimated.update(self._output_estimator.apply(self.tokens_by_model))
+        for request_id in self._unanswered_request_ids():
+            self._request_rows[request_id]["what"] += " · no response"
 
     def _handle_tool_use(self, block):
         """Handle a tool_use content block."""
@@ -851,6 +993,8 @@ def build_agent_tree(main_path, main_parsed, subagent_infos):
                 "agent_calls": parsed["agent_calls"],
                 "turns": parsed["turns"],
                 "rows": parsed.get("rows", []),
+                "all_rows": parsed.get("all_rows", []),
+                "unanswered_requests": parsed.get("unanswered_requests", 0),
                 "output_estimated": parsed.get("output_estimated") or {},
                 "children": _build_children(info["path"]),
             }

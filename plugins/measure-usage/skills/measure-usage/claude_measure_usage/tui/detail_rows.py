@@ -106,7 +106,10 @@ class DetailRow:
                         decomposes without drilling in.
     - ``"nonturn"``   — an interleaved timeline entry: user
                         message, slash command, compaction, etc.
-                        Token columns are blank.
+                        Token columns are blank. ``hidden`` marks
+                        one the timeline hides unless asked to show
+                        hidden rows (see ``parse.py``'s
+                        ``_is_hidden``).
     """
 
     kind: str
@@ -124,6 +127,7 @@ class DetailRow:
     out: str = ""
     cache_r: str = ""
     cache_w: str = ""
+    hidden: bool = False
     # Retained so future sort/filter/modal work can key off the
     # structured data without re-parsing.
     raw: dict[str, Any] = field(default_factory=dict)
@@ -134,13 +138,18 @@ class DetailRow:
 # ---------------------------------------------------------------------------
 
 
-def build_detail_rows(parsed: dict, tree: list[dict]) -> list[DetailRow]:
+def build_detail_rows(
+    parsed: dict,
+    tree: list[dict],
+    show_hidden: bool = False,
+) -> list[DetailRow]:
     """Produce the ordered row stream for one session's detail screen.
 
     Walks the parser's ``rows`` list in natural transcript order
     (turns and non-turn timeline events interleaved) and, after
     each turn row that spawned direct subagents, emits one dimmed
-    subagent footnote row per child.
+    subagent footnote row per child. With ``show_hidden``, walks
+    ``all_rows`` instead, which has the hidden rows too.
 
     Args:
         parsed: Result of :func:`claude_measure_usage.parse.parse_transcript`
@@ -149,16 +158,20 @@ def build_detail_rows(parsed: dict, tree: list[dict]) -> list[DetailRow]:
             — list of direct subagent nodes. Grandchildren are
             reachable by drilling into their parent's detail
             screen, not by recursing inline (see ``docs/tui-ux.md``).
+        show_hidden: Include the rows the timeline hides.
 
     Returns:
         Ordered list of :class:`DetailRow` ready to feed into a
         Textual ``DataTable``.
     """
-    source_rows = parsed.get("rows") or parsed.get("turns", [])
+    rows = parsed.get("rows") or parsed.get("turns", [])
+    source_rows = (show_hidden and parsed.get("all_rows")) or rows
     if not source_rows:
         return []
 
-    t0 = _first_ts(source_rows)
+    # Measured from the first visible row either way, so showing
+    # hidden rows doesn't shift the ``when`` column.
+    t0 = _first_ts(rows or source_rows)
     caused_by_turn = compute_caused_by_turn(source_rows)
     children_by_turn = _children_by_call_turn(tree)
 
@@ -477,6 +490,7 @@ def _nonturn_row(r: dict, t0: float) -> DetailRow:
         kind="nonturn",
         when=_fmt_trel(ts - t0) if ts is not None else "",
         what=r.get("what") or "",
+        hidden=bool(r.get("hidden")),
         raw={"nonturn": r},
     )
 

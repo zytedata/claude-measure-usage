@@ -438,6 +438,34 @@ class TestBuildDetailRows:
             f"{sub_sum}, but doesn't"
         )
 
+    def test_hidden_rows_only_on_request(self, tmp_path):
+        """Hidden rows are left out unless asked for; showing them
+        doesn't move the ``when`` column, measured from the first
+        visible row."""
+        entries = [
+            {"type": "atis-latch", "timestamp": "2026-04-07T09:59:00Z"},
+            {
+                "type": "user",
+                "timestamp": "2026-04-07T10:00:00Z",
+                "message": {"role": "user", "content": "hello"},
+            },
+            {"type": "atis-latch", "timestamp": "2026-04-07T10:00:30Z"},
+        ]
+        path = tmp_path / "s.jsonl"
+        path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+        parsed = parse_transcript(str(path))
+
+        shown = detail_rows.build_detail_rows(parsed, [])
+        assert [(r.what, r.when, r.hidden) for r in shown] == [
+            ("[user] hello", "0:00", False)
+        ]
+        with_hidden = detail_rows.build_detail_rows(parsed, [], show_hidden=True)
+        assert [(r.what, r.when, r.hidden) for r in with_hidden] == [
+            ("[atis-latch]", "", True),
+            ("[user] hello", "0:00", False),
+            ("[atis-latch]", "0:30", True),
+        ]
+
     def test_nonturn_rows_have_blank_cost(self):
         parsed = parse_transcript(str(FIXTURES / "basic_session.jsonl"))
         rows = detail_rows.build_detail_rows(parsed, [])
@@ -494,6 +522,14 @@ class TestCellStyling:
             cost=overrides.get("cost", "1K"),
             own=overrides.get("own", "1K"),
         )
+
+    def test_hidden_row_dim_italic(self):
+        from claude_measure_usage.tui.screens import _cells_for
+
+        row = detail_rows.DetailRow(kind="nonturn", what="[api-request]", hidden=True)
+        assert {str(c.style) for c in _cells_for(row)} == {"dim italic"}
+        row.hidden = False
+        assert {str(c.style) for c in _cells_for(row)} == {"dim"}
 
     def test_turn_row_default_styling(self):
         from claude_measure_usage.tui.screens import _cells_for
@@ -1649,6 +1685,76 @@ class TestProjectScreenPilot:
                 await pilot.press("escape")
                 await pilot.pause()
                 assert app.screen is detail
+                await pilot.press("q")
+
+        asyncio.run(run())
+
+    def test_h_toggles_hidden_rows(self, tmp_path, monkeypatch):
+        """``h`` shows the hidden rows and hides them again; a subagent
+        drilled into while they're shown shows its own."""
+        import asyncio
+        import shutil
+        from textual.coordinate import Coordinate
+        from textual.widgets import DataTable
+        from claude_measure_usage.tui.app import MeasureUsageApp
+        from claude_measure_usage.tui.screens import SessionDetailScreen
+
+        projects_root = tmp_path / ".claude" / "projects"
+        proj_dir = projects_root / "-tmp-hidden"
+        proj_dir.mkdir(parents=True)
+        shutil.copy(FIXTURES / "with_subagents.jsonl", proj_dir / "session.jsonl")
+        shutil.copytree(FIXTURES / "with_subagents", proj_dir / "session")
+        hidden = json.dumps({"type": "atis-latch", "atis": ""}) + "\n"
+        with open(proj_dir / "session.jsonl", "a") as f:
+            f.write(hidden * 2)
+        with open(proj_dir / "session" / "subagents" / "agent-abc123.jsonl", "a") as f:
+            f.write(hidden)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+        async def run():
+            app = MeasureUsageApp()
+            async with app.run_test(size=(160, 40)) as pilot:
+                await pilot.pause()
+                await pilot.press("enter")  # open project
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                await pilot.press("enter")  # open session
+                await pilot.pause()
+                detail = app.screen
+                assert isinstance(detail, SessionDetailScreen)
+                count = len(detail._rows)
+                assert not any(r.hidden for r in detail._rows)
+
+                await pilot.press("h")
+                await pilot.pause()
+                assert len(detail._rows) == count + 2
+                assert [r.what for r in detail._rows if r.hidden] == [
+                    "[atis-latch]",
+                    "[atis-latch]",
+                ]
+                assert "hidden rows shown" in detail.sub_title
+
+                sub_idx = next(
+                    i
+                    for i, r in enumerate(detail._visible_rows)
+                    if r.kind == "subagent"
+                )
+                table = detail.query_one(DataTable)
+                table.cursor_coordinate = Coordinate(sub_idx, 0)
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+                sub = app.screen
+                assert isinstance(sub, SessionDetailScreen) and sub is not detail
+                assert [r.what for r in sub._rows if r.hidden] == ["[atis-latch]"]
+                await pilot.press("escape")
+                await pilot.pause()
+
+                await pilot.press("h")
+                await pilot.pause()
+                assert len(detail._rows) == count
+                assert "hidden rows shown" not in detail.sub_title
                 await pilot.press("q")
 
         asyncio.run(run())

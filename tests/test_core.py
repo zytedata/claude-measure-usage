@@ -1622,6 +1622,28 @@ class TestComputeMetrics:
         assert metrics["main"]["turn_count"] == 2
         assert metrics["main"]["tool_uses"] == {"Agent": 1}
 
+    def test_unanswered_requests_and_claude_codes_count(self, tmp_path):
+        """Unanswered requests add up over the main transcript and its
+        subagents; Claude Code's own count comes from the main one."""
+        transcript, agent_id = _write_agent_id_fixture(tmp_path, "2026-04-07T10:00:01Z")
+        sub_path = tmp_path / "session" / "subagents" / f"agent-{agent_id}.jsonl"
+        request = {
+            "type": "api-request",
+            "id": "r1",
+            "timestamp": "2026-04-07T10:00:40Z",
+            "params": {"model": "claude-sonnet-4-6"},
+        }
+        cost_state = {"type": "cost-state", "startTime": 1, "totalCostUSD": 0.25}
+        with open(transcript, "a") as f:
+            f.write(json.dumps(request) + "\n" + json.dumps(cost_state) + "\n")
+        with sub_path.open("a") as f:
+            f.write(json.dumps(dict(request, id="r2")) + "\n")
+
+        metrics = measure_usage.compute_metrics(transcript, 0)
+
+        assert metrics["unanswered_requests"] == 2
+        assert metrics["claude_code_cost"]["usd"] == 0.25
+
     def test_hierarchical_main_vs_subagents(self):
         transcript = str(FIXTURES / "with_subagents.jsonl")
         start_ts = measure_usage.parse_ts("2026-04-07T10:00:00Z")
@@ -1757,6 +1779,46 @@ class TestFormatMetrics:
         )
         assert "3 turns missing final usage" in text
         assert "≈26.6K output tokens added" in text
+
+    def test_api_price(self):
+        """The total in dollars: the cost unit is $2 per million."""
+        tbm = {"claude-sonnet-5-5": {"input_tokens": 1_500_000}}
+        lines = measure_usage.format_metrics(
+            self._make_metrics(tokens_by_model=tbm)
+        ).splitlines()
+        assert "API price: $3.00" in lines
+
+    def test_api_price_with_claude_codes_count(self):
+        tbm = {"claude-sonnet-5-5": {"input_tokens": 1_500_000}}
+        own = {"usd": 3.1, "through_turn": 5, "unpriced": False}
+        lines = measure_usage.format_metrics(
+            self._make_metrics(
+                tokens_by_model=tbm, claude_code_cost=own, main={"turn_count": 5}
+            )
+        ).splitlines()
+        assert "API price: $3.00 (Claude Code's own count: $3.10)" in lines
+
+    def test_claude_codes_count_partial(self):
+        """Turns after Claude Code's last record, and models it has
+        no price for, are left out of its count; the line says so."""
+        tbm = {"claude-sonnet-5-5": {"input_tokens": 1_500_000}}
+        own = {"usd": 3.1, "through_turn": 3, "unpriced": True}
+        lines = measure_usage.format_metrics(
+            self._make_metrics(
+                tokens_by_model=tbm, claude_code_cost=own, main={"turn_count": 5}
+            )
+        ).splitlines()
+        assert (
+            "API price: $3.00 (Claude Code's own count: $3.10, through turn 3"
+            " of 5, without the models it has no price for)"
+        ) in lines
+
+    def test_unanswered_requests(self):
+        line = "Requests with no response: 2 (no usage recorded, so not counted above)"
+        text = measure_usage.format_metrics(self._make_metrics(unanswered_requests=2))
+        assert line in text.splitlines()
+        text = measure_usage.format_metrics(self._make_metrics(unanswered_requests=0))
+        assert "Requests with no response" not in text
 
     def test_no_output_estimated_note_when_clean(self):
         text = measure_usage.format_metrics(
@@ -3018,6 +3080,177 @@ class TestNonturnRows:
         assert len(rows) == 1
         assert rows[0]["kind"] == "permission-mode"
         assert "acceptEdits" in rows[0]["what"]
+
+    def test_client_bookkeeping_hidden(self, tmp_path):
+        """Records Claude Code keeps for itself are hidden: all_rows has
+        them, flagged, and rows doesn't. A type the parser has never
+        seen still shows."""
+        ts = "2026-04-07T10:00:00Z"
+        bookkeeping = [
+            {"type": "api-request", "id": "r1", "querySource": "repl_main_thread"},
+            {"type": "api-request-blob", "hash": "h1", "message": {}},
+            {"type": "api-request-shape", "shapeHash": "s1", "shape": {}},
+            {"type": "atis-latch", "atis": ""},
+            {"type": "isolation-latch", "side": "connectors"},
+            {"type": "session-owner", "accountUuid": "a", "organizationUuid": "o"},
+            {"type": "tools-used", "tools": ["Bash"]},
+            {"type": "cost-state", "totalCostUSD": 1.5},
+            {"type": "last-prompt", "lastPrompt": "hello"},
+            {"type": "file-history-delta", "messageId": "m1"},
+            {"type": "attachment", "attachment": {"type": "deferred_tools_record"}},
+            {"type": "attachment", "attachment": {"type": "batching_reminder_sent"}},
+            {"type": "attachment", "attachment": {"type": "credential_org"}},
+        ]
+        entries = [dict(e, timestamp=ts) for e in bookkeeping]
+        entries.append({"type": "brand-new-type", "timestamp": ts})
+        parsed = measure_usage.parse_transcript(self._write(tmp_path, entries))
+        assert [r["kind"] for r in parsed["rows"]] == ["brand-new-type"]
+        all_rows = parsed["all_rows"]
+        assert [r["entry"] for r in all_rows] == entries
+        assert [r.get("hidden", False) for r in all_rows] == [True] * len(
+            bookkeeping
+        ) + [False]
+
+    def test_repeated_state_shown_on_change_only(self, tmp_path):
+        """Mode, permission mode, titles and the PR link are written
+        again on every turn; only the first value and changes show."""
+
+        def entry(etype, **fields):
+            return dict(fields, type=etype, timestamp="2026-04-07T10:00:00Z")
+
+        entries = [
+            entry("mode", mode="normal"),
+            entry("permission-mode", permissionMode="default"),
+            entry("ai-title", aiTitle="Fix the parser"),
+            entry("pr-link", prRepository="org/repo", prNumber=12),
+            entry("mode", mode="normal"),
+            entry("permission-mode", permissionMode="default"),
+            entry("ai-title", aiTitle="Fix the parser"),
+            entry("pr-link", prRepository="org/repo", prNumber=12),
+            entry("permission-mode", permissionMode="plan"),
+            entry("pr-link", prRepository="org/repo", prNumber=13),
+            entry("permission-mode", permissionMode="plan"),
+        ]
+        parsed = measure_usage.parse_transcript(self._write(tmp_path, entries))
+        assert [r["what"] for r in parsed["rows"]] == [
+            "[mode] → normal",
+            "[permission-mode] → default",
+            "[ai-title] Fix the parser",
+            "[pr-link] org/repo#12",
+            "[permission-mode] → plan",
+            "[pr-link] org/repo#13",
+        ]
+        # The repeats are hidden rows, in their places.
+        assert [r.get("hidden", False) for r in parsed["all_rows"]] == [
+            False,
+            False,
+            False,
+            False,
+            True,
+            True,
+            True,
+            True,
+            False,
+            False,
+            True,
+        ]
+
+    @staticmethod
+    def _turn(msg_id, request_id=None):
+        entry = {
+            "type": "assistant",
+            "timestamp": "2026-04-07T10:00:00Z",
+            "message": {
+                "role": "assistant",
+                "id": msg_id,
+                "model": "claude-fable-5-2",
+                "content": [{"type": "text", "text": "done"}],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "stop_reason": "end_turn",
+            },
+        }
+        if request_id:
+            entry["requestRef"] = request_id
+        return entry
+
+    def test_unanswered_request_counted_and_labelled(self, tmp_path):
+        """An api-request no assistant entry answers (its requestRef)
+        is counted, and its hidden row says so."""
+
+        def request(request_id):
+            return {
+                "type": "api-request",
+                "id": request_id,
+                "timestamp": "2026-04-07T10:00:00Z",
+                "params": {"model": "claude-fable-5-2"},
+            }
+
+        entries = [
+            request("r1"),
+            request("r2"),
+            self._turn("m1", request_id="r2"),
+            request("r3"),
+            self._turn("m2", request_id="r3"),
+        ]
+        parsed = measure_usage.parse_transcript(self._write(tmp_path, entries))
+        assert parsed["unanswered_requests"] == 1
+        requests = [r for r in parsed["all_rows"] if r["kind"] == "api-request"]
+        assert [r["what"] for r in requests] == [
+            "[api-request] claude-fable-5-2 · no response",
+            "[api-request] claude-fable-5-2",
+            "[api-request] claude-fable-5-2",
+        ]
+        assert all(r["hidden"] for r in requests)
+
+    @staticmethod
+    def _cost_state(start, usd, unknown=False):
+        return {
+            "type": "cost-state",
+            "startTime": start,
+            "totalCostUSD": usd,
+            "hasUnknownModelCost": unknown,
+        }
+
+    def test_claude_code_cost_sums_runs(self, tmp_path):
+        """Each cost-state totals one run of Claude Code since its
+        startTime: the session's cost is the last record of each run,
+        added up, as of the turn before the last record."""
+        entries = [
+            self._turn("m1"),
+            self._cost_state(1000, 1.25),
+            self._turn("m2"),
+            self._cost_state(1000, 2.0),
+            self._cost_state(2000, 0.5),
+            self._turn("m3"),
+        ]
+        parsed = measure_usage.parse_transcript(self._write(tmp_path, entries))
+        assert parsed["claude_code_cost"] == {
+            "usd": 2.5,
+            "through_turn": 2,
+            "unpriced": False,
+        }
+        cost_rows = [r for r in parsed["all_rows"] if r["kind"] == "cost-state"]
+        assert [r["what"] for r in cost_rows] == [
+            "[cost-state] $1.25",
+            "[cost-state] $2.00",
+            "[cost-state] $0.50",
+        ]
+
+    def test_claude_code_cost_unpriced(self, tmp_path):
+        entries = [self._turn("m1"), self._cost_state(1000, 1.0, unknown=True)]
+        parsed = measure_usage.parse_transcript(self._write(tmp_path, entries))
+        assert parsed["claude_code_cost"]["unpriced"] is True
+
+    def test_claude_code_cost_absent(self, tmp_path):
+        """No record, or parsing from a start time: the records total
+        whole runs, which may have begun before it."""
+        path = self._write(tmp_path, [self._turn("m1")])
+        assert measure_usage.parse_transcript(path)["claude_code_cost"] is None
+        path = self._write(tmp_path, [self._turn("m1"), self._cost_state(1000, 1.0)])
+        start_ts = measure_usage.parse_ts("2026-04-07T09:00:00Z")
+        assert (
+            measure_usage.parse_transcript(path, start_ts)["claude_code_cost"] is None
+        )
 
     def test_tool_result_only_user_entry_is_dropped(self, tmp_path):
         """User entries containing only tool_result blocks are
