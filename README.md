@@ -69,8 +69,10 @@ into its own per-turn table. The columns right of `what` hold the raw
 transcript counts (`model`, `in`, `out`, `cache_r`, `cache_w`) —
 exactly what the API reported, unnormalized. One exception: on rows
 marked `≈`, the transcript never recorded the turn's final usage, so
-`out` is estimated from content length. On narrow terminals the
-table scrolls horizontally with `←`/`→`.
+`out` is estimated from content length. `model` shows the model's
+version (`opus5.5`), followed by `fast`, `US` or `>100K` when the turn
+was billed at [other rates](#sonnet-input-equivalent). On narrow
+terminals the table scrolls horizontally with `←`/`→`.
 
 Three kinds of rows share the table:
 
@@ -121,35 +123,73 @@ turn along, and vice versa.
 
 ### Sonnet input-equivalent
 
-Raw token counts are hard to compare — 100K cache-read tokens cost 10x
-less than 100K output tokens, and the same tokens on Opus cost 5x more
-than on Sonnet. All cost columns in the TUI use **Sonnet
-input-equivalent**: a single normalized unit that accounts for both
-token type and model, so everything can be compared and summed directly.
+Raw token counts are hard to compare: on Opus 5.5 an output token
+costs 100x as much as a cache-read token, and an input token costs 80x
+as much on Fable 5.2 as on Haiku 5.5. All cost columns in the TUI use
+**Sonnet input-equivalent**: the cost expressed as a number of input
+tokens on the latest Sonnet, Sonnet 5.5 ($2 per million). It accounts
+for both token type and model, so everything can be compared and summed
+directly, and multiplying by $2 / 1M gives dollars at API list prices.
 
-Token type multipliers (from the ratio of per-type prices to the input
-price, consistent across Claude models):
+Token type multipliers, relative to the same model's input price:
 
 | Type | Multiplier |
 |------|-----------|
-| Cache read | 0.1x |
+| Cache read | 0.1x; 0.05x on Opus 5.5 and Sonnet 5.5; 0.025x on Fable / Mythos 5.1 and 5.2 |
 | Input | 1x |
 | Cache write (5m) | 1.25x |
 | Cache write (1h) | 2x |
 | Output | 5x |
 
-Model scaling (each model's input price relative to Sonnet's $3/M):
+Model scaling (each model's input price relative to Sonnet 5.5's $2/M):
 
 | Model | Scale | Input price |
 |-------|-------|-------------|
-| Haiku | 0.33x | $1/M |
-| Sonnet | 1x | $3/M |
-| Opus | 1.67x | $5/M |
-| Fable / Mythos | 3.33x | $10/M |
+| Haiku 5.5, prompt up to 100K | 0.05x | $0.10/M |
+| Haiku 5.5, prompt over 100K | 0.25x | $0.50/M |
+| Haiku 4.5 | 0.5x | $1/M |
+| Sonnet 5.5, Sonnet 5 | 1x | $2/M |
+| Sonnet 4.6 and earlier | 1.5x | $3/M |
+| Opus 5.5 | 2x | $4/M |
+| Opus 4.5 to Opus 5 | 2.5x | $5/M |
+| Fable / Mythos 5.2 | 4x | $8/M |
+| Fable / Mythos 5 and 5.1 | 5x | $10/M |
 
-So 1000 output tokens on Opus = 1000 × 5 × 1.67 = 8,350 Sonnet
-input-equivalent tokens. Legacy models (Opus 4.1 and earlier, Haiku 3.5
-and earlier) are supported at their original prices.
+So 1000 output tokens on Opus 5.5 = 1000 × 5 × 2 = 10,000 Sonnet
+input-equivalent tokens, and 1M cache-read tokens on Fable 5.2 =
+1,000,000 × 0.025 × 4 = 100,000. Legacy models keep their original
+prices (Opus 4.1 and earlier $15/M, Haiku 3.5 $0.80/M, Haiku 3
+$0.25/M).
+
+A Claude model with no price here yet is priced like the latest model of
+its family (a `claude-sonnet-6` like Sonnet 5.5), and anything else like
+Sonnet 5.5. Either way its costs are a guess: the summary, the session
+screen and the per-turn report say so and name the model, its
+per-turn `model` cells end in `?`, and so does the session list's usage
+for a session that used it. `compute_metrics` lists such models under
+`unpriced_models`.
+
+Each request is priced on its own:
+
+- **Haiku 5.5 long prompts.** A request whose prompt (input, cache
+  reads and cache writes) is over 100K tokens pays the higher rates on
+  everything, output included; shorter requests in the same session
+  keep the lower rates.
+- **Fast mode.** A request the transcript records as
+  `usage.speed: "fast"` pays double on every token type: $16/M input on
+  Fable / Mythos 5.2, $8/M on Opus 5.5, $10/M on Opus 5. The pricing
+  page lists no other model with fast mode, so fast requests on any
+  other model are also priced at double.
+- **US-only inference.** A request the transcript records as
+  `usage.inference_geo: "us"` pays 1.1x on every token type, on Claude
+  4.6 and later models. The default, `"global"`, pays the standard
+  rates.
+
+These rates combine (a fast US-only request pays 2.2x), and the
+requests show up as separate entries in per-model breakdowns, such as
+`haiku-5-5 (prompt >100K)` or `opus-5-5 (fast)`. Prices are from
+[Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+as of December 2026.
 
 ### `cost = own + carry`, and `caused`
 
@@ -159,11 +199,12 @@ Each turn's cost decomposes into parts you can act on differently:
   wrote to the cache, plus the rollup of any subagents it spawned. This
   is the part you can shrink by making the turn leaner.
 - **carry** — what this turn *paid to read* inherited context
-  (`cache_r × 0.1 × model_scale`). Determined mostly by earlier turns —
-  shrink it by trimming upstream bloat.
+  (`cache_r × cache-read multiplier × model_scale`). Determined mostly
+  by earlier turns — shrink it by trimming upstream bloat.
 - **caused** — a projection, not a cost already paid: what subsequent
   turns in the same compaction epoch will collectively pay to re-read
-  this turn's cache contribution. Always rendered with a leading `+`.
+  this turn's cache contribution, each at its own model's rates.
+  Always rendered with a leading `+`.
 
 The first turn of each session is tagged `(startup)`: its numbers
 include session bootstrap overhead (system prompt, tool schemas,
@@ -199,8 +240,9 @@ measurements:
 - **invoke** — one-time cost of the call:
   `(output_tokens × 5 + input_tokens) × model_scale`.
 - **carry** — the result sitting in context for every later turn until
-  the session ends or a `/compact` boundary replaces it:
-  `input_tokens × 0.1 × model_scale × remaining_turns_in_epoch`.
+  the session ends or a `/compact` boundary replaces it: each of those
+  turns re-reads `input_tokens` at its own cache-read rate
+  (`input_tokens × cache-read multiplier × model_scale`).
 
 Use them for relative comparisons (which tools are expensive?) rather
 than absolute numbers.

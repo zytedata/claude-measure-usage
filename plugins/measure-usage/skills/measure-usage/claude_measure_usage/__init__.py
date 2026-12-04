@@ -26,6 +26,7 @@ from .parse import (
 )
 
 from .metrics import (
+    _model_cache_read_rate,
     _model_cost_scale,
     cost_breakdown,
     model_aware_cost_breakdown,
@@ -66,6 +67,7 @@ __all__ = [
     "_fmt_duration",
     "_fmt_k",
     "_format_tree",
+    "_model_cache_read_rate",
     "_model_cost_scale",
     "build_agent_tree",
     "build_nonturn_label",

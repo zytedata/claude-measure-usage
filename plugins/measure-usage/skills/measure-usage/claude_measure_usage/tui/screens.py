@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -39,6 +40,13 @@ from ..metrics import (
 # touches no TUI code, so the subprocess isolation test
 # ("plain mustn't load textual") still holds.
 from ..plain.display import format_metrics
+from ..pricing import (
+    base_model,
+    model_tag,
+    price_warning,
+    rates_note,
+    unpriced_models,
+)
 from ..turns_label import short_agent_id
 from .detail_rows import (
     SORT_MODES,
@@ -60,7 +68,7 @@ from .discovery import (
     project_for_cwd,
     sort_sessions,
 )
-from .format import rel_time, short_datetime, short_tokens, tiny_model
+from .format import rel_time, short_datetime, short_tokens
 
 
 class ProjectScreen(Screen):
@@ -227,6 +235,9 @@ class SessionScreen(Screen):
     # dedicated legend row. Peak ctx stays raw; the column name
     # speaks for itself.
     USAGE_UNIT_NOTE = "usage is Sonnet input-equivalent"
+    # Added when some session's usage includes a model whose prices are
+    # guessed; such a session's usage ends in "?".
+    GUESSED_PRICE_NOTE = "? = a model's price is guessed"
 
     def __init__(self, project: ProjectEntry) -> None:
         super().__init__()
@@ -414,9 +425,10 @@ class SessionScreen(Screen):
                 table.add_row(
                     short_datetime(entry.started_ts) or "—",
                     str(entry.turn_count),
-                    short_tokens(entry.total_seq_tokens),
+                    short_tokens(entry.total_seq_tokens)
+                    + ("?" if entry.unpriced_models else ""),
                     short_tokens(entry.peak_context_tokens),
-                    tiny_model(entry.dominant_model),
+                    model_tag(entry.dominant_model),
                     (entry.first_user_message or "").replace("\n", " ")[:120],
                     key=str(entry.transcript_path),
                 )
@@ -442,6 +454,8 @@ class SessionScreen(Screen):
             f"{len(self._entries)} sessions",
             self.USAGE_UNIT_NOTE,
         ]
+        if any(entry.unpriced_models for entry in self._entries):
+            parts.append(self.GUESSED_PRICE_NOTE)
         if skipped:
             parts.append(f"{len(skipped)} skipped")
         if fatal is not None:
@@ -658,6 +672,8 @@ class SessionDetailScreen(Screen):
         # so HeaderSelected handling can map clicks back to sort
         # modes via ``sort_mode_for_column``.
         for label, key, width in self._column_spec():
+            if key == "model":
+                width = max([width] + [len(row.model) for row in self._rows])
             table.add_column(label, key=key, width=width)
 
         self._repopulate_table()
@@ -752,20 +768,18 @@ class SessionDetailScreen(Screen):
             parts.append(f'filter: "{self._filter_text}"')
         return "  —  ".join(parts)
 
-    def _build_header_text(self) -> str:
-        """One-line header above the table with session-level totals."""
+    def _build_header_text(self) -> Text:
+        """Header above the table: session-level totals, and a warning
+        naming any model whose prices are guessed."""
         parsed = self._parsed
         tbm = parsed.get("tokens_by_model") or {}
         # Cost covers the subagents too, as the summary overlay and
         # each turn's cost column do; the part they add is shown
         # separately so the total can be told apart from this
         # transcript's own turns.
+        session_tokens = session_tokens_by_model(parsed, self._tree)
         own_seq = round(model_aware_cost_breakdown(tbm)["total"])
-        total_seq = round(
-            model_aware_cost_breakdown(session_tokens_by_model(parsed, self._tree))[
-                "total"
-            ]
-        )
+        total_seq = round(model_aware_cost_breakdown(session_tokens)["total"])
         cost = f"{short_tokens(total_seq)} cost"
         if total_seq > own_seq:
             cost += f" ({short_tokens(total_seq - own_seq)} subagents)"
@@ -777,9 +791,19 @@ class SessionDetailScreen(Screen):
             f"{parsed.get('turn_count', 0)} turns",
             cost,
             f"peak ctx {short_tokens(parsed.get('peak_context_tokens', 0))}",
-            f"model {tiny_model(dominant) or '—'}",
+            f"model {model_tag(dominant) or '—'}",
         ]
-        return "  ·  ".join(parts)
+        text = Text("  ·  ".join(parts))
+        unpriced = unpriced_models(session_tokens)
+        if unpriced:
+            text.append(
+                "\nWarning: prices are guessed for the models marked ?,"
+                " so costs may be wrong:",
+                style="bold yellow",
+            )
+            for model in unpriced:
+                text.append(f"\n  {model}: {price_warning(model)}", style="yellow")
+        return text
 
     def action_cycle_sort(self) -> None:
         """Advance to the next sort mode in :data:`SORT_MODES`.
@@ -972,14 +996,13 @@ class SessionDetailScreen(Screen):
 
 def _dominant_model(tokens_by_model: dict) -> str:
     """Pick the model with the most raw tokens across all categories."""
-    best = ""
-    best_total = -1
-    for model, counts in tokens_by_model.items():
-        total = sum(counts.get(k, 0) for k in counts)
-        if total > best_total:
-            best = model
-            best_total = total
-    return best
+    totals = {}
+    for key, counts in tokens_by_model.items():
+        # Usage at a model's other rates (fast, long prompt) has its own
+        # key; count it toward the model.
+        model = base_model(key)
+        totals[model] = totals.get(model, 0) + sum(counts.values())
+    return max(totals, key=totals.get, default="")
 
 
 class _FilterInput(Input):
@@ -1132,8 +1155,14 @@ class TurnDetailModal(ModalScreen):
 
     def _cost_text(self) -> str:
         b = self._breakdown
-        lines = [
-            f"Model:    {t_or_dash(self._turn.get('model'))}",
+        model = self._turn.get("model")
+        key = self._turn.get("price_key") or model or ""
+        lines = [f"Model:    {t_or_dash(model)}"]
+        if rates_note(key):
+            lines.append(f"Rates:    {rates_note(key)}")
+        if model and price_warning(model):
+            lines.append(f"Price:    {price_warning(model)}; cost may be wrong")
+        lines += [
             (
                 f"Cost:     {short_tokens(round(b.cost))} "
                 f"(= own {short_tokens(round(b.own))} "
@@ -1730,21 +1759,22 @@ def _cells_for(row: DetailRow):
 
 
 def _model_color(model: str) -> str | None:
-    """Map a model family to a Rich color name.
+    """Map a model cell (``opus5.5``, or a model ID) to a Rich color name.
 
     Uses ANSI-named colors so the result respects whatever
     terminal theme the user runs — cyan / red / green all adapt
     to both dark and light backgrounds. Fable = magenta (above
     Opus pricing), Opus = red (expensive), Sonnet = no color
     (baseline), Haiku = green (cheapest). Unknown models return
-    ``None`` → no coloring.
+    ``None`` → no coloring. Matches the four-letter family tags,
+    which also occur in the full family names.
     """
     if not model:
         return None
-    if "fable" in model or "mythos" in model:
+    if "fabl" in model or "myth" in model:
         return "magenta"
     if "opus" in model:
         return "red"
-    if "haiku" in model:
+    if "haik" in model:
         return "green"
     return None

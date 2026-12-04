@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .output_estimation import OutputEstimator, output_content_chars
+from .pricing import price_key, prompt_tokens
 
 TOKEN_KEYS = (
     "input_tokens",
@@ -233,6 +234,11 @@ class _TranscriptParser:
         self.first_entry_ts = None
         self.server_tool_use = {}
         self.model = "unknown"
+        # Price key of the current turn: the model, plus a suffix for
+        # each way the request was billed above the model's standard
+        # rates (fast mode, US-only inference, long prompt). Usage is
+        # grouped under it in tokens_by_model.
+        self._cur_price_key = "unknown"
         self.entry_ts = None
         self.tool_invocations = []
         self.agent_calls = []
@@ -242,10 +248,12 @@ class _TranscriptParser:
         self._cur_turn = None
         self._cur_msg_id = None
         # Per-token-field maxima already accumulated for the current
-        # turn, plus the model they were booked under. Lets
+        # turn (in the _cur_price_key bucket). Lets
         # _merge_continuation_usage add only the positive delta when a
         # later split entry carries a larger (complete) output_tokens.
         self._cur_counted = None
+        # The current turn's model, which output estimation calibrates
+        # by (the same for every price key of a model).
         self._cur_turn_model = "unknown"
         # Detection + repair of turns whose final usage never reached
         # the transcript. output_tokens is filled in incrementally
@@ -340,6 +348,12 @@ class _TranscriptParser:
                 self._close_turn()
                 self.turn_count += 1
                 self.model = msg.get("model", "unknown")
+                self._cur_price_key = price_key(
+                    self.model,
+                    speed=usage.get("speed"),
+                    prompt_length=prompt_tokens(usage),
+                    inference_geo=usage.get("inference_geo"),
+                )
                 self._accumulate_usage(usage)
                 self._cur_turn = self._start_turn_row(usage)
                 self.turns.append(self._cur_turn)
@@ -458,6 +472,7 @@ class _TranscriptParser:
             # process_entry on msg_id continuation.
             "end_ts": self.entry_ts,
             "model": self.model,
+            "price_key": self._cur_price_key,
             "in_tokens": in_tokens,
             "out_tokens": out_tokens,
             "cache_r": cache_r,
@@ -546,7 +561,7 @@ class _TranscriptParser:
 
     def _accumulate_usage(self, usage):
         """Accumulate token usage from an assistant turn."""
-        model = self.model
+        model = self._cur_price_key
         if model not in self.tokens_by_model:
             self.tokens_by_model[model] = dict.fromkeys(TOKEN_KEYS, 0)
         for key in TOKEN_KEYS:
@@ -601,7 +616,7 @@ class _TranscriptParser:
         turn row, so the turn reflects its complete usage.
         """
         counted = self._cur_counted
-        bucket = self.tokens_by_model.get(self._cur_turn_model)
+        bucket = self.tokens_by_model.get(self._cur_price_key)
         if counted is None or bucket is None:
             return
         grew = False
@@ -710,6 +725,7 @@ class _TranscriptParser:
         invoc = {
             "name": name,
             "model": self.model,
+            "price_key": self._cur_price_key,
             "output_est": _estimate_tokens(json.dumps(inp)),
             "input_est": 0,
             "result_turn": None,
@@ -753,6 +769,7 @@ class _TranscriptParser:
                 {
                     "name": "unknown",
                     "model": self.model,
+                    "price_key": self._cur_price_key,
                     "output_est": 0,
                     "input_est": input_est,
                     "result_turn": self.turn_count,
