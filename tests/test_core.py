@@ -825,6 +825,27 @@ class TestFormatTree:
         assert "Agent research task" in lines[2]
         assert "\u2514\u2500" in lines[2]
 
+    def test_workflow_agent_labelled_by_its_call(self):
+        # A workflow agent matched to its Workflow call is named after
+        # the call, like Agent and Skill children, not by file name.
+        nodes = [
+            {
+                "path": "agent-a2c66d6f18e701d80.jsonl",
+                "call_tool": "Workflow",
+                "call_description": "code-review",
+                "meta": {},
+                "total_tokens": 500,
+                "turn_count": 3,
+                "tokens_by_model": {
+                    "claude-sonnet-4-6": dict.fromkeys(measure_usage.TOKEN_KEYS, 0)
+                },
+                "children": [],
+            }
+        ]
+        lines = measure_usage._format_tree(nodes)
+        assert "Workflow code-review" in lines[2]
+        assert "agent-a2c66d6f18e701d80.jsonl" not in lines[2]
+
     def test_with_main(self):
         nodes = [
             {

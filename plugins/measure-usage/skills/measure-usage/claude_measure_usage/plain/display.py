@@ -282,10 +282,9 @@ def _collect_tree_entries(nodes, prefix):
 
         call_tool = node.get("call_tool")
         call_desc = node.get("call_description", "")
-        if call_tool == "Agent":
-            name = f"Agent {call_desc}" if call_desc else "Agent"
-        elif call_tool == "Skill":
-            name = f"Skill {call_desc}" if call_desc else "Skill"
+        # Agent, Skill or Workflow: the call the agent was matched to.
+        if call_tool:
+            name = f"{call_tool} {call_desc}" if call_desc else call_tool
         else:
             name = node.get("path", "unknown")
 
