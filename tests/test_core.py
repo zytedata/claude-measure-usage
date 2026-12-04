@@ -3019,6 +3019,60 @@ class TestNonturnRows:
         assert rows[0]["kind"] == "permission-mode"
         assert "acceptEdits" in rows[0]["what"]
 
+    def test_client_bookkeeping_dropped(self, tmp_path):
+        """Records Claude Code keeps for itself get no row; a type the
+        parser has never seen still does."""
+        ts = "2026-04-07T10:00:00Z"
+        bookkeeping = [
+            {"type": "api-request", "id": "r1", "querySource": "repl_main_thread"},
+            {"type": "api-request-blob", "hash": "h1", "message": {}},
+            {"type": "api-request-shape", "shapeHash": "s1", "shape": {}},
+            {"type": "atis-latch", "atis": ""},
+            {"type": "isolation-latch", "side": "connectors"},
+            {"type": "session-owner", "accountUuid": "a", "organizationUuid": "o"},
+            {"type": "tools-used", "tools": ["Bash"]},
+            {"type": "cost-state", "totalCostUSD": 1.5},
+            {"type": "last-prompt", "lastPrompt": "hello"},
+            {"type": "file-history-delta", "messageId": "m1"},
+            {"type": "attachment", "attachment": {"type": "deferred_tools_record"}},
+            {"type": "attachment", "attachment": {"type": "batching_reminder_sent"}},
+            {"type": "attachment", "attachment": {"type": "credential_org"}},
+        ]
+        entries = [dict(e, timestamp=ts) for e in bookkeeping]
+        entries.append({"type": "brand-new-type", "timestamp": ts})
+        rows = measure_usage.parse_transcript(self._write(tmp_path, entries))["rows"]
+        assert [r["kind"] for r in rows] == ["brand-new-type"]
+
+    def test_repeated_state_shown_on_change_only(self, tmp_path):
+        """Mode, permission mode, titles and the PR link are written
+        again on every turn; only the first value and changes show."""
+
+        def entry(etype, **fields):
+            return dict(fields, type=etype, timestamp="2026-04-07T10:00:00Z")
+
+        entries = [
+            entry("mode", mode="normal"),
+            entry("permission-mode", permissionMode="default"),
+            entry("ai-title", aiTitle="Fix the parser"),
+            entry("pr-link", prRepository="org/repo", prNumber=12),
+            entry("mode", mode="normal"),
+            entry("permission-mode", permissionMode="default"),
+            entry("ai-title", aiTitle="Fix the parser"),
+            entry("pr-link", prRepository="org/repo", prNumber=12),
+            entry("permission-mode", permissionMode="plan"),
+            entry("pr-link", prRepository="org/repo", prNumber=13),
+            entry("permission-mode", permissionMode="plan"),
+        ]
+        rows = measure_usage.parse_transcript(self._write(tmp_path, entries))["rows"]
+        assert [r["what"] for r in rows] == [
+            "[mode] → normal",
+            "[permission-mode] → default",
+            "[ai-title] Fix the parser",
+            "[pr-link] org/repo#12",
+            "[permission-mode] → plan",
+            "[pr-link] org/repo#13",
+        ]
+
     def test_tool_result_only_user_entry_is_dropped(self, tmp_path):
         """User entries containing only tool_result blocks are
         filtered out — they're noisy (one per tool call) and their

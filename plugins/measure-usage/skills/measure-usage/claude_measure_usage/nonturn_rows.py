@@ -168,6 +168,10 @@ def _build_permission_mode(entry, msg):
     return ("permission-mode", f"[permission-mode] → {mode}")
 
 
+def _build_mode(entry, msg):
+    return ("mode", f"[mode] → {entry.get('mode', '?')}")
+
+
 def _build_attachment(entry, msg):
     att = entry.get("attachment") or {}
     atype = att.get("type", "")
@@ -226,8 +230,8 @@ def _build_file_history_snapshot(entry, msg):
     return ("file-history-snapshot", f"[file-history-snapshot] {tag}{suffix}")
 
 
-def _build_last_prompt(entry, msg):
-    return ("last-prompt", f"[last-prompt] {_preview(entry.get('lastPrompt') or '')}")
+def _build_ai_title(entry, msg):
+    return ("ai-title", f"[ai-title] {_preview(entry.get('aiTitle') or '')}".rstrip())
 
 
 def _build_custom_title(entry, msg):
@@ -261,11 +265,12 @@ _BUILDERS = {
     "user": _build_user,
     "system": _build_system,
     "permission-mode": _build_permission_mode,
+    "mode": _build_mode,
     "attachment": _build_attachment,
     "progress": _build_progress,
     "queue-operation": _build_queue_operation,
     "file-history-snapshot": _build_file_history_snapshot,
-    "last-prompt": _build_last_prompt,
+    "ai-title": _build_ai_title,
     "custom-title": _build_custom_title,
     "agent-name": _build_agent_name,
     "pr-link": _build_pr_link,

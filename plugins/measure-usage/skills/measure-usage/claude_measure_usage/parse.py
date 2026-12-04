@@ -31,15 +31,60 @@ _AGENT_CALL_DESC_KEYS = {"Agent": "description", "Skill": "skill", "Workflow": "
 
 # Non-turn entry types dropped from the per-turn timeline.
 # All pure client-side bookkeeping with no UX or debugging value:
-#   - file-history-snapshot: /undo feature state
+#   - file-history-snapshot, file-history-delta: /undo feature state
 #   - queue-operation: input queue enqueue/dequeue (user pastes,
 #     task notifications) — noisy and opaque
+#   - api-request, api-request-blob, api-request-shape: the client's
+#     record of each API request; the request itself is the turn row
+#   - atis-latch, isolation-latch: internal client flags
+#   - session-owner: account and organization ids
+#   - tools-used: tool names the turn row already shows
+#   - cost-state: the client's running cost totals
+#   - last-prompt: a copy of the latest prompt, already a user row
+# Types not listed here, including ones Claude Code adds later, stay
+# visible.
 _NONTURN_SKIP_TYPES = frozenset(
     {
         "file-history-snapshot",
+        "file-history-delta",
         "queue-operation",
+        "api-request",
+        "api-request-blob",
+        "api-request-shape",
+        "atis-latch",
+        "isolation-latch",
+        "session-owner",
+        "tools-used",
+        "cost-state",
+        "last-prompt",
     }
 )
+
+# Attachment types dropped from the per-turn timeline: client-side
+# records that are not sent to the model.
+#   - deferred_tools_record: the deferred tools' bookkeeping copy
+#   - batching_reminder_sent: a note that a reminder went out
+#   - credential_org: the organization id the session runs under
+_NONTURN_SKIP_ATTACHMENTS = frozenset(
+    {
+        "deferred_tools_record",
+        "batching_reminder_sent",
+        "credential_org",
+    }
+)
+
+# Entry types Claude Code writes again on every turn with the current
+# value. A row is kept only when the value differs from the previous
+# one of the same type, so the timeline shows the initial state and
+# each change.
+_NONTURN_STATE_FIELDS = {
+    "mode": ("mode",),
+    "permission-mode": ("permissionMode",),
+    "ai-title": ("aiTitle",),
+    "custom-title": ("customTitle",),
+    "agent-name": ("agentName",),
+    "pr-link": ("prRepository", "prNumber"),
+}
 
 # (type, subtype) pairs dropped from the per-turn timeline:
 #   - system/turn_duration: per-turn wallclock marker, redundant
@@ -244,6 +289,8 @@ class _TranscriptParser:
         self.agent_calls = []
         self.turns = []
         self.rows = []
+        # Last value seen per _NONTURN_STATE_FIELDS type.
+        self._nonturn_state = {}
         self._tool_use_id_to_invoc = {}
         self._cur_turn = None
         self._cur_msg_id = None
@@ -504,6 +551,16 @@ class _TranscriptParser:
             return
         if (etype, entry.get("subtype")) in _NONTURN_SKIP_SUBTYPES:
             return
+        if etype == "attachment":
+            att_type = (entry.get("attachment") or {}).get("type")
+            if att_type in _NONTURN_SKIP_ATTACHMENTS:
+                return
+        state_fields = _NONTURN_STATE_FIELDS.get(etype)
+        if state_fields:
+            value = tuple(entry.get(f) for f in state_fields)
+            if self._nonturn_state.get(etype) == value:
+                return
+            self._nonturn_state[etype] = value
         # Drop user entries whose content is entirely tool_result blocks.
         # The only useful datapoint — when the last tool finished — is
         # latched onto the spawning turn's ``last_tool_result_ts`` via

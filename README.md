@@ -85,7 +85,11 @@ Three kinds of rows share the table:
   nesting can go arbitrarily deep, `esc` always pops one level.
 - **Non-turn rows** — user messages, attachments, slash commands,
   compact boundaries, permission-mode changes. `↵` opens a payload
-  modal with the full, untruncated content.
+  modal with the full, untruncated content. Records Claude Code keeps
+  for itself, such as its log of each API request and the account ids,
+  get no row. The mode, permission mode, session title and PR link,
+  which Claude Code writes again on every turn, show only when they
+  change.
 
 Two picker screens lead here — the whole app is a stack (projects →
 sessions → session detail → modals) where `↵` drills in and `esc`
